@@ -31,6 +31,7 @@ import { graphAdapter } from './graph';
 import { graphAnsweredBy } from './graph/preview';
 import { authenticate, authSettings, initAuth, needs } from './auth/middleware';
 import { corsPolicy, rateLimits, securityHeaders } from './http/hardening';
+import { routeAsyncErrors } from './http/async-errors';
 import { reportOperators } from './auth/operator';
 import { initCredentialSealing } from './flows/credentials';
 import { automationsEnabled } from './flows/enabled';
@@ -67,6 +68,7 @@ app.disable('x-powered-by');
  */
 app.set('trust proxy', 1);
 app.use(securityHeaders());
+routeAsyncErrors(app);
 app.use(cors(corsPolicy()));
 // What an email or WhatsApp provider posts: ahead of the JSON reader, since each is checked by a signature over its bytes, and ahead of sign-in.
 app.use('/api/outside/hooks', outsideHooksRouter);
@@ -265,6 +267,11 @@ const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     return;
   }
   console.error(err);
+  // Already answered, or answering: nothing more can be said on this response.
+  if (res.headersSent) {
+    if (!res.writableEnded) res.end();
+    return;
+  }
   const status =
     typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status: unknown }).status === 'number'
       ? (err as { status: number }).status

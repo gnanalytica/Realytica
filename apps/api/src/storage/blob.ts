@@ -1,7 +1,7 @@
-import { put, head, list, del, get } from '@vercel/blob';
+import { put, head, list, del, get, BlobPreconditionFailedError } from '@vercel/blob';
 import type { HeadBlobResult, ListBlobResultBlob } from '@vercel/blob';
 import type { StoreData } from '../store';
-import type { StorageAdapter } from './types';
+import { StorageConflict, type StorageAdapter } from './types';
 import { STORAGE_NAMESPACE } from './namespace';
 
 /**
@@ -248,6 +248,65 @@ async function deleteAllDocuments(): Promise<void> {
   for (const b of found) knownUrls.delete(b.pathname);
 }
 
+/*
+ * Conditional writes.
+ *
+ * Blob gives every write an ETag and takes `ifMatch` on `put`: the write
+ * happens only if the stored blob still has that ETag, and otherwise fails
+ * with `BlobPreconditionFailedError`. The ETag is taken from the same `get`
+ * that returns the bytes, so the version always belongs to the bytes read.
+ *
+ * Creating a document that must not exist yet is `allowOverwrite: false`.
+ * The SDK does not give that refusal an error class of its own, so a failed
+ * create looks the pathname up again: there now means somebody else created
+ * it first; still absent means the failure was something else, and it is
+ * thrown as it came.
+ */
+
+async function readVersioned(pathname: string): Promise<{ bytes: Buffer; version: string } | null> {
+  const result = await get(pathname, { access: BLOB_ACCESS, useCache: false, ...blobOptions() });
+  if (!result || result.statusCode !== 200) return null;
+  const bytes = Buffer.from(await new Response(result.stream).arrayBuffer());
+  return { bytes, version: result.blob.etag };
+}
+
+async function putIf(pathname: string, body: string | Buffer, contentType: string, expect: string | null, what: string): Promise<string> {
+  try {
+    const result = await put(pathname, body, {
+      access: BLOB_ACCESS,
+      addRandomSuffix: false,
+      contentType,
+      ...(expect === null ? { allowOverwrite: false } : { allowOverwrite: true, ifMatch: expect }),
+      ...blobOptions(),
+    });
+    knownUrls.set(pathname, result.url);
+    return result.etag;
+  } catch (err) {
+    if (err instanceof BlobPreconditionFailedError) throw new StorageConflict(what);
+    if (expect === null && (await readVersioned(pathname).catch(() => null))) throw new StorageConflict(what);
+    throw err;
+  }
+}
+
+async function readStoreVersioned(): Promise<{ data: StoreData; version: string } | null> {
+  const held = await readVersioned(STORE_PATHNAME);
+  if (!held) return null;
+  const text = held.bytes.toString('utf8');
+  return { data: (text.trim() ? JSON.parse(text) : {}) as StoreData, version: held.version };
+}
+
+async function writeStoreIf(data: StoreData, expect: string | null): Promise<string> {
+  return putIf(STORE_PATHNAME, JSON.stringify(data, null, 2), 'application/json', expect, 'The workspace document');
+}
+
+async function getDocumentVersioned(caseId: string, key: string): Promise<{ bytes: Buffer; version: string } | null> {
+  return readVersioned(documentPathname(caseId, key));
+}
+
+async function putDocumentIf(caseId: string, key: string, bytes: Buffer, contentType: string, expect: string | null): Promise<string> {
+  return putIf(documentPathname(caseId, key), bytes, contentType, expect, `The document ${caseId}/${key}`);
+}
+
 export const blobAdapter: StorageAdapter = {
   kind: 'vercel-blob',
   readStore,
@@ -257,4 +316,8 @@ export const blobAdapter: StorageAdapter = {
   deleteDocument,
   deleteCaseDocuments,
   deleteAllDocuments,
+  readStoreVersioned,
+  writeStoreIf,
+  getDocumentVersioned,
+  putDocumentIf,
 };
