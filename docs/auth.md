@@ -321,13 +321,57 @@ Two things reach past a workspace and are therefore not any admin's:
     -d '{"name":"Second Firm","ownerEmail":"owner@secondfirm.in"}'
   ```
 
-  `GET /api/operator/firms` lists the firms with how many people and projects
-  each has. Anybody else gets a 404. The owner signs in with the invited
-  address and lands in the new firm, which starts empty. An address already in
-  a firm is refused: sign-in finds a person by address across every firm, so a
-  second membership would never be reached. Before the second firm is made,
-  every project written before tenancy (one that names no firm) is given the
-  first firm; from then on a record that names no firm is nobody's.
+  `GET /api/operator/firms` lists the firms with their people and projects.
+  Anybody else gets a 404. The owner signs in with the invited address and
+  lands in the new firm, which starts empty; an owner already in another firm
+  is the same person in one more firm. Before the second firm is made, every
+  project written before tenancy (one that names no firm) is given the first
+  firm; from then on a record that names no firm is nobody's.
+
+- **Putting a person in a firm** (`POST /api/operator/firms/:firmId/people`,
+  `{"email","role","phone"?}`) adds somebody new or somebody already in
+  another firm, with a role in this one; already in it, their role there
+  changes, and the last owner cannot be demoted. Left without a phone, their
+  phone in another firm is carried over where nobody in this firm holds it.
+
+- **Moving a project** (`POST /api/operator/projects/:projectId/move`,
+  `{"toFirm"}`) makes it the other firm's from the next request on. Its
+  collaborator grants go with it; each holder becomes a collaborator in the
+  new firm where they are not in it. A grant's phone somebody else there
+  holds is taken off it. People on the project's team list who are not in
+  the new firm stay on the list and are named in the answer and on the
+  project's trail. The move is on the trail, and both firms' Field Companion
+  snapshots are sent again on the next run.
+
+There is a page for all of this, **Firms** in the sidebar, shown only to an
+address in `REALYTICA_OPERATORS`.
+
+### One person, several firms
+
+A Google address may be in several firms with a role in each: one
+membership row per firm and address, the shape a single-firm store already
+has, so nothing stored changes. Signing in claims every firm's invite to the
+address. A request names the firm it acts in with the header
+`x-realytica-firm: <firmId>`; the server takes it only from the person's own
+firms and refuses any other with a 403 (and `x-realytica-firm-refused: 1`),
+the same whether that firm exists or not. Without the header the person's
+first firm (the first membership written for them) is used, which for
+somebody in one firm is that firm.
+
+The web app shows a **Firm** switcher in the sidebar to anybody in more than
+one firm, keeps the choice in the browser, sends it on every request, and
+forgets it on sign-out or when the server refuses it. Everything firm-scoped
+reads the firm acting: projects, portfolio, my work, members, integrations,
+law watch, report settings, devices, keys, webhooks and the Field Companion
+card.
+
+Three callers do not read the header. A **paired phone** acts in the firm it
+was paired in; an **API key** in the firm that made it; **Field Companion**
+in its link's firm, where a person in two firms is a separate member (`m:`
+reference) on each firm's link and never sees the other firm's projects.
+
+A phone is one person within a firm. The same person may carry the same
+phone in several firms; nobody else may take it in a firm where it is held.
 
 Agent memory is cross-project by design and workspace-scoped by enforcement: a
 fact learned on one firm's file is never recalled into another firm's prompt.
