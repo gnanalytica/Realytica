@@ -1,4 +1,4 @@
-import { put, head, list, del, get, BlobPreconditionFailedError } from '@vercel/blob';
+import { put, head, list, del, get, BlobNotFoundError, BlobPreconditionFailedError } from '@vercel/blob';
 import type { HeadBlobResult, ListBlobResultBlob } from '@vercel/blob';
 import type { StoreData } from '../store';
 import { StorageConflict, type StorageAdapter } from './types';
@@ -264,10 +264,30 @@ async function deleteAllDocuments(): Promise<void> {
  */
 
 async function readVersioned(pathname: string): Promise<{ bytes: Buffer; version: string } | null> {
-  const result = await get(pathname, { access: BLOB_ACCESS, useCache: false, ...blobOptions() });
-  if (!result || result.statusCode !== 200) return null;
-  const bytes = Buffer.from(await new Response(result.stream).arrayBuffer());
-  return { bytes, version: result.blob.etag };
+  // The version is the ETag the store itself keeps, from `head()`: the one `put`'s `ifMatch` is compared with.
+  // The ETag on a `get` answer is the delivery's own and can differ from it (a compressed answer carries another),
+  // which made every conditional write fail. The bytes belong to that version only when it is the same before and
+  // after they are read; a write landing in between is read again.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const before = await storeVersion(knownUrls.get(pathname) ?? pathname);
+    if (before === null) return null;
+    const result = await get(pathname, { access: BLOB_ACCESS, useCache: false, ...blobOptions() });
+    if (!result || result.statusCode !== 200) return null;
+    const bytes = Buffer.from(await new Response(result.stream).arrayBuffer());
+    knownUrls.set(pathname, result.blob.url);
+    const after = await storeVersion(result.blob.url);
+    if (after !== null && after === before) return { bytes, version: before };
+  }
+  throw new StorageConflict(`${pathname} kept changing while it was read`);
+}
+
+async function storeVersion(urlOrPathname: string): Promise<string | null> {
+  try {
+    return (await head(urlOrPathname, blobOptions())).etag;
+  } catch (err) {
+    if (err instanceof BlobNotFoundError) return null;
+    throw err;
+  }
 }
 
 async function putIf(pathname: string, body: string | Buffer, contentType: string, expect: string | null, what: string): Promise<string> {
