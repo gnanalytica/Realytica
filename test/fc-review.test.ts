@@ -635,4 +635,35 @@ describe('RLDI-3 on the web: a save refused on another project', () => {
     assert.equal(answer.body.saved, undefined);
     assert.match(answer.body.error, /make yours again/);
   });
+
+  it('tells the person their project was saved, and to reload before making it again, when only the workspace was refused', async () => {
+    const { store, StoreConflict } = await import('../apps/api/src/store');
+    const real = store.save.bind(store);
+    store.save = async () => {
+      await real();
+      throw new StoreConflict('The workspace was being changed from elsewhere at the same moment. Try again.', { projects: [], workspace: true }, [lake.id]);
+    };
+    let answer: { status: number; body: any };
+    try {
+      answer = await call('PATCH', `/api/projects/${lake.id}`, { token: owner(), body: { description: 'Saved though the workspace was not' } });
+    } finally {
+      store.save = real;
+    }
+    assert.equal(answer.status, 409);
+    assert.equal(answer.body.projectSaved, true);
+    assert.equal(answer.body.saved, undefined);
+    assert.match(answer.body.error, /Your change to this project was saved.*Reload/);
+    // A save that wrote nothing of this project, its workspace refused: tried again, as before.
+    store.save = async () => {
+      throw new StoreConflict('The workspace was being changed from elsewhere at the same moment. Try again.', { projects: [], workspace: true }, []);
+    };
+    try {
+      answer = await call('PATCH', `/api/projects/${lake.id}`, { token: owner(), body: { description: 'Refused' } });
+    } finally {
+      store.save = real;
+    }
+    assert.equal(answer.status, 409);
+    assert.equal(answer.body.projectSaved, undefined);
+    assert.match(answer.body.error, /Try again/);
+  });
 });

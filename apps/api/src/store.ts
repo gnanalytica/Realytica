@@ -289,10 +289,17 @@ export class StoreConflict extends Error {
    * nothing may be taken as written.
    */
   readonly unwritten?: { projects: readonly string[]; workspace: boolean };
-  constructor(message = 'Somebody else changed this at the same moment. Reload to see their change, then make yours again.', unwritten?: { projects: readonly string[]; workspace: boolean }) {
+  /** The projects whose change this save did write, where it says. A project it had nothing to write for is not named. */
+  readonly written?: readonly string[];
+  constructor(
+    message = 'Somebody else changed this at the same moment. Reload to see their change, then make yours again.',
+    unwritten?: { projects: readonly string[]; workspace: boolean },
+    written?: readonly string[],
+  ) {
     super(message);
     this.name = 'StoreConflict';
     if (unwritten) this.unwritten = unwritten;
+    if (written) this.written = written;
   }
 
   /** Whether this project's change was written all the same: the conflict was another project's, or the workspace document's. */
@@ -1213,6 +1220,7 @@ export class Store {
       throw new StoreConflict(
         unwritten.length ? undefined : 'The workspace was being changed from elsewhere at the same moment. Try again.',
         { projects: unwritten, workspace },
+        landed.map((project) => project.id),
       );
     }
   }

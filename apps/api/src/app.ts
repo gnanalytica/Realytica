@@ -268,6 +268,12 @@ if (existsSync(path.join(WEB_DIST, 'index.html'))) {
 /** What a person is told when their own project was written and a change elsewhere, made at the same moment, was not. */
 export const SAVED_ELSEWHERE_REFUSED = 'Your change was saved. Something else changed at the same moment could not be. Reload to see where things stand; do not make yours again.';
 
+/**
+ * What a person is told when their own project was written and the workspace document was not: the project's part of
+ * their change stands, and a part outside it (people, say) may not. Neither "saved" nor "make it again" would be true.
+ */
+export const SAVED_PROJECT_ONLY = 'Your change to this project was saved. Something outside the project, changed at the same moment, may not have been. Reload to see where things stand before you make any of it again.';
+
 // Global error handler — must be declared with 4 params for Express to treat
 // it as error-handling middleware.
 const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
@@ -290,6 +296,12 @@ const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   const own = /^\/api\/projects\/([^/?]+)/.exec(req.originalUrl)?.[1];
   if (err instanceof StoreConflict && own && err.unwritten && !err.unwritten.workspace && err.wrote(decodeURIComponent(own))) {
     res.status(409).json({ error: SAVED_ELSEWHERE_REFUSED, saved: true });
+    return;
+  }
+  // The workspace document refused while this request's own project was written by the same save: the person is not
+  // told to make it again blind, which could make the project's part twice.
+  if (err instanceof StoreConflict && own && err.unwritten?.workspace && err.written?.includes(decodeURIComponent(own))) {
+    res.status(409).json({ error: SAVED_PROJECT_ONLY, projectSaved: true });
     return;
   }
   const message = err instanceof Error ? err.message : 'Internal server error';

@@ -179,6 +179,7 @@ describe('RLDI-3: one project refused is that project’s alone', () => {
     assert.deepEqual(refused!.unwritten, { projects: [onA!.id], workspace: false });
     assert.equal(refused!.wrote(onA!.id), false);
     assert.equal(refused!.wrote(otherOnA!.id), true);
+    assert.deepEqual(refused!.written, [otherOnA!.id], 'it names the projects it wrote');
 
     const held = await stored();
     assert.equal(held.data.projects!.find((p) => p.id === onA!.id)!.name, 'Named on B');
@@ -208,6 +209,33 @@ describe('RLDI-3: one project refused is that project’s alone', () => {
       storageAdapter.writeStoreIf = real;
     }
     assert.ok((await stored()).data.flows?.some((flow) => flow.id === 'flw_busy'));
+  });
+});
+
+describe('RLDI-3: the workspace document refused', () => {
+  it('names the projects the save wrote all the same', async () => {
+    const [a] = await twoInstances((s) => {
+      s.data.projects = [seedDemoProject()];
+    });
+    const onA = a.data.projects![0]!;
+    onA.description = 'Written though the workspace is busy';
+    touch(onA);
+    a.data.flows = [{ id: 'flw_always_busy' } as never];
+    const real = storageAdapter.writeStoreIf.bind(storageAdapter);
+    storageAdapter.writeStoreIf = async () => {
+      throw new StorageConflict('The workspace document');
+    };
+    let refused: InstanceType<StoreModule['StoreConflict']> | undefined;
+    try {
+      await a.save().catch((err: unknown) => {
+        refused = err as InstanceType<StoreModule['StoreConflict']>;
+      });
+    } finally {
+      storageAdapter.writeStoreIf = real;
+    }
+    assert.ok(refused instanceof StoreConflict);
+    assert.deepEqual(refused!.unwritten, { projects: [], workspace: true });
+    assert.deepEqual(refused!.written, [onA.id]);
   });
 });
 
