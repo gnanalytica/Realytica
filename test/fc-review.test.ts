@@ -276,3 +276,22 @@ describe('RLSEC-1 and XR-10: the web’s write gate, on WhatsApp too', () => {
     assert.ok(!recipients.includes(vera) && !recipients.includes(rita), JSON.stringify(recipients));
   });
 });
+
+describe('RLSEC-4: the member list', () => {
+  it('gives an admin every phone, and anybody else only their own', async () => {
+    const byOwner = (await call('GET', '/api/members', { token: owner() })).body.members as Array<{ email: string; phone?: string }>;
+    assert.equal(byOwner.find((m) => m.email === 'vera@firm.example')?.phone, VERA);
+    assert.equal(byOwner.find((m) => m.email === 'asha@firm.example')?.phone, ASHA);
+
+    const { store } = await import('../apps/api/src/store');
+    store.data.memberships!.find((m) => m.email === 'sam@site.example')!.phone = SAM;
+    await store.save();
+    for (const [token, own, phone] of [[contractor(), 'sam@site.example', SAM], [tokenFor('sub-vera', 'vera@firm.example'), 'vera@firm.example', VERA]] as const) {
+      const listed = await call('GET', '/api/members', { token });
+      assert.equal(listed.status, 200);
+      const members = listed.body.members as Array<{ email: string; phone?: string }>;
+      assert.ok(members.length > 1, 'the roster is still theirs to read');
+      assert.deepEqual(members.filter((m) => m.phone).map((m) => [m.email, m.phone]), [[own, phone]]);
+    }
+  });
+});

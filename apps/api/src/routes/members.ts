@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   WORKSPACE_ROLES,
+  can,
   grantHasExpired,
   membershipsFor,
   normalisePhone,
@@ -22,7 +23,9 @@ import { notePhoneChange, type PhoneChange } from '../phone-change';
  * Who is in this workspace, and what they may do.
  *
  * Reading the list is any member's business — knowing who else is on a file
- * is part of working on it. Changing it is an admin's, with one rule the
+ * is part of working on it. Their phones are not: a phone is who answers as
+ * that person on WhatsApp, so only an admin reads them, and everybody else
+ * their own. Changing it is an admin's, with one rule the
  * server keeps for everybody: a workspace must always have an owner, because
  * there is no way back into one that does not.
  */
@@ -86,6 +89,7 @@ export function setPersonPhone(tenantId: string, email: string, phone: string | 
 
 membersRouter.get('/', needs('read'), (req, res) => {
   const me = principalOf(req);
+  const seesPhones = can(me.role, 'admin');
   const tenant = (store.data.tenants ?? []).find((t) => t.id === me.tenantId);
   res.json({
     tenant: tenant ? { id: tenant.id, name: tenant.name, autoJoinDomain: tenant.autoJoinDomain } : null,
@@ -102,11 +106,12 @@ membersRouter.get('/', needs('read'), (req, res) => {
       name: (store.data.tenants ?? []).find((t) => t.id === m.tenantId)?.name ?? m.tenantId,
       role: m.role,
     })),
+    // A phone is who answers as that person on WhatsApp: an admin sees every one, everybody else only their own.
     members: rows(me.tenantId)
       .map((m) => ({
         email: m.email,
         name: m.name,
-        ...(m.phone ? { phone: m.phone } : {}),
+        ...(m.phone && (seesPhones || sameEmail(m.email, me.email)) ? { phone: m.phone } : {}),
         role: m.role,
         // Whether the invite has been taken up, without leaking the subject
         // itself — it is the identity provider's key, not ours to publish.
