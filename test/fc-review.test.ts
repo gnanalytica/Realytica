@@ -296,6 +296,8 @@ describe('RLSEC-4: the member list', () => {
       assert.ok(members.length > 1, 'the roster is still theirs to read');
       assert.deepEqual(members.filter((m) => m.phone).map((m) => [m.email, m.phone]), [[own, phone]]);
     }
+    // The project's people, phones and all, are the firm's own: a collaborator is not answered.
+    assert.equal((await call('GET', `/api/projects/${lake.id}/people`, { token: contractor() })).status, 404);
   });
 });
 
