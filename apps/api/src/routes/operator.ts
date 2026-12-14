@@ -93,9 +93,16 @@ operatorRouter.post('/firms', async (req, res) => {
   }
   const { name, ownerEmail } = parsed.data;
   // The workspace and every project as storage holds them now, read before anything below is: a firm, a member or a
-  // project made on another instance a moment ago counts here too.
+  // project made on another instance a moment ago counts here too. Every one, or none: a project left unread here would
+  // be left naming no firm, and with two firms it would be nobody's.
   await store.syncIndex({ force: true });
-  await Promise.all((store.data.projects ?? []).map((project) => store.syncProject(project.id, { force: true })));
+  try {
+    await store.pullEvery();
+  } catch (err) {
+    console.warn(`[operator] a firm was not added: not every project could be read: ${(err as Error).message}`);
+    res.status(503).json({ error: 'Not every project could be read just now, and each must be named with its firm before a second firm is added. Nothing was changed. Try again in a minute.' });
+    return;
+  }
   const tenants = store.data.tenants ?? (store.data.tenants = []);
   const memberships = store.data.memberships ?? (store.data.memberships = []);
   if (tenants.some((t) => t.name.trim().toLowerCase() === name.toLowerCase())) {

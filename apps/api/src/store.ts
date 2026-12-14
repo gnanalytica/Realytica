@@ -1304,6 +1304,21 @@ export class Store {
     throw new StoreConflict();
   }
 
+  /**
+   * Every project the stored index names, as storage holds it now, each read
+   * strictly: throws when the index or any of them cannot be read. For a
+   * change that must see every project there is, where one this instance
+   * could not read would be left out of it.
+   */
+  async pullEvery(): Promise<void> {
+    const stored = await storageAdapter.readStoreVersioned();
+    const named = stored?.data.projectIds;
+    const ids = Array.isArray(named) ? named.filter((id): id is string => typeof id === 'string') : [];
+    await Promise.all(ids.map((id) => this.pullProject(id, true)));
+    this.catchUpGraph();
+    this.remember();
+  }
+
   /** A project as storage holds it now, without taking it as the held one; null where there is none. Throws when storage cannot be read. */
   async storedProject(id: string): Promise<DdProject | null> {
     return (await this.readShard(id, true))?.project ?? null;
