@@ -112,7 +112,7 @@ Only to a public address over `https`. An address inside the deployment's own ne
 
 ## Field Companion
 
-Field Companion is the one assistant on WhatsApp for every product. Realytica keeps its web chat and its record; Field Companion takes WhatsApp. What follows is the part of the link Realytica has today. Linking a firm, the signed calls each way and the directory come next.
+Field Companion is the one assistant on WhatsApp for every product. Realytica keeps its web chat and its record; Field Companion takes WhatsApp. A firm links the two under Integrations; after that Field Companion asks Realytica for a person by their phone, sends what they say and send, and is told what Realytica tells them. Realytica answers by rule from the record, and nothing Field Companion sends is accepted on anybody's behalf: it waits as a suggestion for a lead or signer.
 
 ### No WhatsApp of Realytica's own
 
@@ -137,7 +137,72 @@ People are found by phone. A firm member (membership) and a collaborator on a pr
 
 `GET /api/members` and `GET /api/projects/:projectId/people` answer each person's `phone` where one is set. A phone that is not one answers `400`.
 
-Field Companion names people by reference: a firm member `m:<membershipId>`, a collaborator `g:<grantId>`. A grant has its id (`grn_…`). A membership has none yet; it is given one with the rest of the link.
+Field Companion names people by reference: a firm member `m:<membershipId>`, a collaborator `g:<grantId>`. A grant has its id (`grn_…`). A membership's id (`mem_…`) is worked out from the firm and the address (`apps/api/src/auth/membership-id.ts`), so every instance reading the same row gives it the same id, and it is written on the row. A person who is both a member and a collaborator is named once: by their membership, unless they are a collaborator in the firm and only a grant carries the phone.
+
+### Linking a firm
+
+An owner or a manager opens Integrations › Field Companion, pastes the code Field Companion showed (`RL-XXXX-XXXX`) and presses **Link**. Realytica sends, unsigned, `POST {FIELD_COMPANION_URL}/webhooks/realytica/link` with `{ code, firmId, firmName }`, and keeps the `linkId` and the 64-hex `secret` Field Companion answers with, the secret sealed with `REALYTICA_CREDENTIAL_KEY`. A firm has one live link. The card shows the link and when projects and people were last sent, and says what the deployment lacks when a setting is missing.
+
+| Route (signed in, owner or manager) | Body | Answers |
+|---|---|---|
+| `GET /api/integrations/field-companion` | | `{ link, missing }`: `link.linked`, `orgName`, `linkedAt`, `linkedBy`, `lastSyncAt`, `lastSyncOk`, `lastSyncError`, or the last `ended` link; `missing` is a sentence for each setting that is absent |
+| `POST /api/integrations/field-companion/link` | `{ code }` | `201 { link }`. `400` a code that is not one, or one Field Companion does not know, has used or let expire; `409` already linked; `429` Field Companion asks to wait; `502` it did not answer, or answered wrongly: try again with the same code; `503` a setting is missing |
+| `POST /api/integrations/field-companion/resync` | | `{ outcome, link }`: the projects and people sent again now |
+| `POST /api/integrations/field-companion/unlink` | | `{ told, link }`: Field Companion is told with a signed `POST /webhooks/realytica/unlink` and body `{}`; the link ends here whether or not it answered |
+
+### Signing
+
+Every call after the link is signed both ways with the link's secret. Three headers:
+
+| Header | Holds |
+|---|---|
+| `x-rl-link` | The link's id |
+| `x-rl-timestamp` | Seconds since 1970 |
+| `x-rl-signature` | `sha256=` and the hex HMAC-SHA256, keyed with the secret as UTF-8, of `<timestamp>.<raw body>` |
+
+A time more than 300 seconds off, a missing or wrong signature, an unknown link or an ended one: each is the same `401 {"error":"unauthorized"}`, compared in constant time. `503 {"error":"unavailable"}` when the links cannot be read or the key that seals them is missing. A `401` from Field Companion means the link has ended there, and Realytica ends it too. Calls follow no redirect, go over `https` (plain `http` only to `localhost`), read at most 256 KB of an answer, and give up after 8 seconds (20 for the snapshot).
+
+The test vector: secret `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`, timestamp `1765700000`, body `{"phone":"+919800000000"}` (25 bytes) gives `sha256=72235bfcb88828fbf2441c773f1d5625a25d664b8bf49039a5be9e5e32f65bd2` (`test/fc-sign.test.ts`).
+
+### What Field Companion asks
+
+`POST /api/fc/<route>`, signed, JSON. Every route but `identify`, `resync` and `unlink` carries `{ ref, phone }`, and the person is worked out again on every call: the ref must name somebody in the linked firm who holds that phone now, and a project must be theirs to open. They see what their own copy of the project holds, as on the web: a collaborator is held to their grant. Lists hold at most 20 items, with `more: n` for the rest; a line is at most 300 characters. Everything is read off the record by rule; no model writes a word.
+
+| Route | Body beyond `{ ref, phone }` | Answers |
+|---|---|---|
+| `identify` | `{ phone }` alone | `{ people: [{ ref, name, firmRole, projects: [{ id, name, departments: [{ department, role }] }] }] }` |
+| `me` | | `{ person: { ref, name, firmRole, professionalRole }, projects: [{ id, name, reference, stage, departments }] }` |
+| `work` | `projectId?` | `{ items: [{ kind, projectId, title, due?, url }] }`: suggestions they may accept, papers owed and actions on them, alerts for them |
+| `status` | `projectId` | `{ project: { name, reference, stage, health, percentComplete, plannedCompletion, projectedCompletion, extensionLikely }, milestones: { late, slipping, dueIn30 }, cost, papersOwed: { total, byParty }, alerts: { open, byKind }, decisionsWaiting, suggestionsWaiting }`. `cost` is read from the last issued Cost Report only, or `null` |
+| `milestones` | `projectId, filter: late \| due \| all` | `{ milestones: [{ id, name, planned, projected, percent, standing }] }` |
+| `cost` | `projectId` | `{ asAt, currency, budget, forecast, variance, report, packages: [{ name, budget, forecast, movement, reason }] }`, movement against the Cost Report issued before it, or `null` |
+| `papers_owed` | `projectId` | `{ total, parties: [{ party, papers: [{ title, due? }] }] }` |
+| `registers` | `projectId, kind: findings \| risks \| actions \| decisions, state: open \| all` | `{ items: [{ id, title, owner?, due?, severity?, status }] }` |
+| `suggestions` | `projectId` | `{ items: [{ id, place, label, value, source: { kind: paper \| said \| public, title, page?, quote? }, by, at }] }`: what waits that this person may accept |
+| `ask` | `projectId, question` | `{ ruled: true, answer: { lines, sources } }` when a rule answers, else `{ ruled: false }` |
+| `act` | `requestId, op, projectId, …` | below |
+| `resync` | `{}` | `202`: the snapshot is sent again |
+| `unlink` | exactly `{}` | `200 {}`: the link ends here |
+
+`403 {"error":"not_allowed"}`: the ref does not name that phone in the firm, or the person may not do that. `404 {"error":"not_found"}`: no such project for them, or no such route. `400 {"error":"bad_request","detail"}`: a body that does not fit.
+
+`act` is done once for each `requestId` a person sends: the answer is kept seven days and given again, status and all, to the same request.
+
+| `op` | Body | Answers | Who |
+|---|---|---|---|
+| `photo` | `contentType: image/jpeg \| image/png, base64, takenAt, lat?, lng?, stationId?, caption?` | `201 { photoRef }`. At most 3 MB (`413`); a file that is not the picture it says is `400` | a construction lead, contributor or signer |
+| `site_log` | `date, text, manpower?, weather?, readings?: [{ milestoneId, percent }], photoRefs?` | `201 { entryId, url }`. The entry is filed as the site app files one; each reading waits on its milestone as a suggestion; a photograph is placed at its station, else the one within 30 m, else left without a place | the same |
+| `say` | `text` | `201 { suggested: [{ place, label, value }], url }`. Read as the web chat reads a message, and every value and row it finds waits as a suggestion said on WhatsApp; nothing is accepted | anybody who may write on the project |
+| `decide` | `decisions: [{ suggestionId, accept: true } \| { suggestionId, accept: false, reason }]` | `200 { done: [ids], refused: [{ suggestionId, why }] }`. Each is checked on its own: only a lead or signer of the department it is in | anybody on the project; each item is refused unless they lead or sign its department |
+| `register` | `kind: finding \| risk \| action, title, detail?, severity?, owner?, due?, photoRefs?` | `201 { suggestionId, url }`: the row waits for a lead or signer of Construction | a construction lead, contributor or signer |
+
+### What Realytica sends
+
+Signed, to `{FIELD_COMPANION_URL}/webhooks/realytica/…`:
+
+- `sync`, after a link, on `resync`, and when the firm's projects or people change (looked at every ten minutes, sent at most once a minute): `{ syncId, projects: [{ id, name, reference, stage, address, city, towers: [{ id, name }] }], people: [{ ref, name, phone, firmRole, professionalRole, projectIds }] }`. Only people with a phone are in it.
+- `event`, a notice: `{ eventId, type: "notice", projectId, recipients: ["m:…"], notice: { kind, title, detail, action, url } }`, `detail` at most 300 characters and `action` at most 140. One event a person. Kinds: `paper_filed`, `value_accepted`, `value_changed`, `request_answered`, `alert`, `action_overdue`, `suggestions_waiting`. Whoever is told in Realytica and has a phone is told here too; `suggestions_waiting` goes to each lead or signer once a day while anything waits for them, and at once when somebody else files suggestions. An event is tried at once, then by the ten-minute and daily runs, five times in all; `400`, `404`, `409`, `410`, `413` and `422` are not tried again, and `401` ends the link. The `eventId` is the same on every try.
+- `unlink`, with body `{}`, when the firm unlinks.
 
 ### A second firm
 
@@ -147,8 +212,9 @@ One deployment can hold more than one firm, each seeing only its own. A firm is 
 
 | Variable | What it does |
 |---|---|
-| `REALYTICA_CREDENTIAL_KEY` | Seals webhook signing secrets at rest. Without it no endpoint can be registered, and the page says webhooks are off. API keys do not need it |
+| `REALYTICA_CREDENTIAL_KEY` | Seals webhook signing secrets and the Field Companion link's secret at rest. Without it no endpoint can be registered and no firm linked, and the page says so. API keys do not need it |
 | `REALYTICA_RATE_LIMIT_KEY` | Requests a minute for one API key. 120 by default |
+| `FIELD_COMPANION_URL` | Where Field Companion is, `https://…` (plain `http` only on `localhost`). Read as it is, without the `REALYTICA_` prefix, as Field Companion's own setting. Without it no firm can link, and the card says so. The link's secret is sealed with `REALYTICA_CREDENTIAL_KEY`, which a link needs too |
 | `REALYTICA_RESEND_API_KEY`, `REALYTICA_ALERT_FROM`, `REALYTICA_APP_URL` | The email that says an endpoint is failing. Without them it is said on the page only |
 
 ## Where it lives
@@ -161,4 +227,7 @@ One deployment can hold more than one firm, each seeing only its own. A firm is 
 | `apps/api/src/integrations/observe.ts` | The one place events leave from: a look at each project as the store saves it |
 | `apps/api/src/integrations/documents.ts` | The four documents all of this is kept in, outside the workspace document, and one small document for each revoked key |
 | `apps/api/src/cron/webhook-retry.ts` | `retryWebhooks(now)`, for the ten-minute and the daily timer |
+| `apps/api/src/routes/fc.ts` | `/api/fc/*`: the signed routes Field Companion calls, mounted ahead of sign-in and the JSON reader |
+| `apps/api/src/fc/` | The link: `sign.ts` (the signature), `link.ts` (linking and unlinking), `people.ts` (who a ref and a phone are), `reads.ts` and `suggestions.ts` (the answers), `act.ts` (what a person sends), `sync.ts` (the snapshot), `outbox.ts` and `waiting.ts` (notices), `documents.ts` (the three documents it is kept in) |
+| `apps/api/src/cron/field-companion.ts` | The snapshot, the notices and the daily "what waits" for the ten-minute and the daily timer |
 | `packages/shared/src/operating-model/integrations.ts` | Scopes, event names, and which events a saved project has had |

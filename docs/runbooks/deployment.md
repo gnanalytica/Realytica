@@ -217,7 +217,8 @@ REALYTICA_MODEL_TRANSCRIPTION=...    # puts a voice note into words; needs a gat
 REALYTICA_AGENT_WEB_SEARCH=1     # lets research and explorer reach the web
 REALYTICA_AGENTS_DISABLED=1      # turns the agent layer off entirely
 REALYTICA_AUTOMATIONS=on         # mounts /api/flows and lets saved flows fire. Off by default; the web app has no screen for flows.
-REALYTICA_CREDENTIAL_KEY=...     # with automations or webhooks: 32 bytes, hex or base64 (openssl rand -base64 32), to seal stored credentials and webhook signing secrets
+REALYTICA_CREDENTIAL_KEY=...     # with automations, webhooks or Field Companion: 32 bytes, hex or base64 (openssl rand -base64 32), to seal stored credentials, webhook signing secrets and the Field Companion link
+FIELD_COMPANION_URL=https://...  # no prefix: where Field Companion is, so a firm can link to it under Integrations
 REALYTICA_FLOW_ALLOW_HOSTS=...   # with automations: private hosts a flow's http step may reach, comma-separated
 REALYTICA_OCR_PAGES_AT_ONCE=2    # OCR workers at once, 1 to 8; unset, one a processor and at most three
 
@@ -388,7 +389,8 @@ settings are given. Names are prefixed `REALYTICA_` except the two marked.
 | `CRON_SECRET` (existing; no prefix) | Lets Vercel call the three timed routes | No timer runs: no daily alerts, no notice mail except on a later save, no folder read except "Sync now", no report day, no webhook retry, no law watch, no daily review | `openssl rand -hex 24`, set in Vercel for Production |
 | `REALYTICA_API_KEY`, `REALYTICA_BASE_URL` (existing) | The model: the daily review, the law watch's proposed summary and actions, naming a template's unread blanks, answering in the question's language | The daily review does not run and its page says so; a law change is shown with its lines and no proposal; template blanks are read by rule alone; the chat answers by rule, in English | Section 3 above |
 | `REALYTICA_FLOW_ALLOW_HOSTS` (existing) | Private hosts the law watch's reader may reach, beside a flow's | A watched page on a host inside the deployment's network is refused | Your own host names |
-| `REALYTICA_CREDENTIAL_KEY` (existing) | Seals webhook signing secrets, beside flow credentials | No webhook endpoint can be registered: the Integrations page says "Webhooks are off" and names the variable. API keys work without it | `openssl rand -base64 32` |
+| `REALYTICA_CREDENTIAL_KEY` (existing) | Seals webhook signing secrets and the Field Companion link's secret, beside flow credentials | No webhook endpoint can be registered and no firm can link to Field Companion: the Integrations page says so and names the variable. API keys work without it | `openssl rand -base64 32` |
+| `FIELD_COMPANION_URL` (new; no prefix) | Where Field Companion is: linking a firm, the snapshot of its projects and people, notices on WhatsApp, unlinking. `https`, or `http` on `localhost` only | The Field Companion card says it is not set up and no firm can link; nothing is sent | Field Companion's own address |
 | `REALYTICA_RATE_LIMIT_KEY` (new) | Requests a minute for one API key under `/api/v1`, per instance | 120 | A number of your choosing |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` (new; no prefix) | Reads the Google Drive folders projects are connected to | The Connect a folder dialog says "The firm has not set this up.", connecting and syncing answer 503, the timed job answers `notSetUp: 1`, and Google is never called | Google Cloud › IAM › Service accounts › Keys, as the JSON file or base64 of it, on a Cloud project with the Drive API enabled |
 | `REALYTICA_OUTSIDE_SECRET` (new) | Signs the reference carried by every request sent to an outside party | Nothing is sent and no inbound mail is accepted: the webhook answers 503 | `openssl rand -hex 32` |
