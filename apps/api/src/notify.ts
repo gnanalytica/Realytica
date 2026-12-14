@@ -150,9 +150,10 @@ export async function notifyRaised(project: DdProject, raised: ProjectAlert[]): 
     try {
       // A lead or a signer from outside the firm is held to the same rule as a name: only what their own copy of the project holds.
       const to = [...new Set([...alertRecipients(project, alert.department), ...alertNamed(project, alert)])].filter((email) => mayHear(project, alert, email));
-      // The same people with a phone on a linked firm hear it on WhatsApp (`fc/outbox.ts`). It never throws.
-      await queueAlert(project, alert, to);
       const [mailed, pushed] = await Promise.all([sendEmail(project, alert, to), sendPush(project, alert, to)]);
+      // The same people with a phone on a linked firm hear it on WhatsApp (`fc/outbox.ts`): after mail and push, and only
+      // queued here, so a slow Field Companion never holds them up. It never throws.
+      await queueAlert(project, alert, to);
       if (mailed || pushed) alert.sentAt = new Date().toISOString();
     } catch (err) {
       console.warn(`[notify] could not send ${alert.key}: ${(err as Error).message}`);
