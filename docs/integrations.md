@@ -135,13 +135,15 @@ People are found by phone. A firm member (membership) and a collaborator on a pr
 | `POST /api/projects/:projectId/people` | `{ email, …reach, phone? }` | Add a collaborator, with a phone |
 | `PATCH /api/projects/:projectId/people/:grantId` | `{ …reach, phone? }` | Change their reach or their phone |
 
-`GET /api/members` and `GET /api/projects/:projectId/people` answer each person's `phone` where one is set. A phone that is not one answers `400`.
+`GET /api/members` answers every person's `phone` to an owner or a manager, and to anybody else only their own: a phone is who answers as that person on WhatsApp. `GET /api/projects/:projectId/people` is the firm's own people's, and answers each phone where one is set. A phone that is not one answers `400`. A phone written on an invite is logged and mailed to the person, as every change of a phone is.
+
+Taking a member out of the firm (`DELETE /api/members/:email`) ends each of their live grants in it (ended, kept on record), and Field Companion knows only the firm's members: a grant left with no membership names nobody, as on the web.
 
 Field Companion names people by reference: a firm member `m:<membershipId>`, a collaborator `g:<grantId>`. A grant has its id (`grn_…`). A membership's id (`mem_…`) is worked out from the firm and the address (`apps/api/src/auth/membership-id.ts`), so every instance reading the same row gives it the same id, and it is written on the row. A person who is both a member and a collaborator is named once: by their membership, unless they are a collaborator in the firm and only a grant carries the phone. A collaborator's `g:` names their earliest grant that carries the phone, ended or not, so it stays the same while their grants expire; an expired grant of theirs still names them, and what they reach is their live grants. A grant that is removed is gone from the record: if it was the one their ref names, the ref changes and they join again in Field Companion. A person's phone changed by somebody else is written in the log with who changed it, and the person is sent an email saying so (where mail is set up): the phone is who answers as them on WhatsApp.
 
 ### Linking a firm
 
-An owner or a manager opens Integrations › Field Companion, pastes the code Field Companion showed (`RL-XXXX-XXXX`) and presses **Link**. Realytica sends, unsigned, `POST {FIELD_COMPANION_URL}/webhooks/realytica/link` with `{ code, firmId, firmName }`, and keeps the `linkId` and the 64-hex `secret` Field Companion answers with, the secret sealed with `REALYTICA_CREDENTIAL_KEY`. A firm has one live link. The card shows the link and when projects and people were last sent, and says what the deployment lacks when a setting is missing.
+An owner or a manager opens Integrations › Field Companion, pastes the code Field Companion showed (`RL-XXXX-XXXX`) and presses **Link**. The code is read as Field Companion reads it: case, spaces and dashes do not matter, O is 0, I and L are 1, and the `RL` prefix may be left off. Realytica sends, unsigned, `POST {FIELD_COMPANION_URL}/webhooks/realytica/link` with `{ code, firmId, firmName }`, and keeps the `linkId` and the 64-hex `secret` Field Companion answers with, the secret sealed with `REALYTICA_CREDENTIAL_KEY`. A firm has one live link. The card shows the link and when projects and people were last sent, and says what the deployment lacks when a setting is missing.
 
 | Route (signed in, owner or manager) | Body | Answers |
 |---|---|---|
