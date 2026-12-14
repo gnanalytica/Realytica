@@ -305,8 +305,7 @@ const SEVERITY = z.enum(['low', 'medium', 'high', 'critical']);
 /** A file named by a signed address in Field Companion's storage (§9.1). Its size is checked against the op's limit when it is fetched. */
 const FILE_REF = z
   .object({
-    // Field Companion's id of the file, a uuid: the one value of the call that is logged.
-    fcMediaId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+    fcMediaId: z.string().min(1).max(100),
     url: z.string().min(1).max(2000),
     expiresAt: z.string().min(1).max(40),
     contentType: z.string().min(1).max(120),

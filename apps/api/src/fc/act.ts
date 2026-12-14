@@ -309,6 +309,7 @@ export function actDecide(seat: ActSeat, decisions: readonly FcDecision[]): Deci
 /* ==================================================================== */
 
 const REGISTER_PANE = { finding: 'findings', risk: 'risks', action: 'actions' } as const;
+const REGISTER_CARD = { finding: 'add_finding', risk: 'add_risk', action: 'add_action' } as const;
 
 export function actRegister(
   seat: ActSeat,
@@ -320,6 +321,12 @@ export function actRegister(
   const title = clip(input.title, 160);
   const detail = input.detail ? clip(input.detail, 2000) : title;
   const severity = input.severity ?? 'medium';
+  // Named by the request, so the same request done twice (its answer lost after the write) finds its row already there.
+  // Looked for before anything is written: a request id that named a card of another op is refused with nothing changed.
+  const cardId = `prp_fc_${keyHash(seat)}`;
+  const named = (seat.project.chatProposals ?? []).find((made) => made.id === cardId);
+  if (named && named.kind !== REGISTER_CARD[input.kind]) throw requestReused();
+  if (named) return { answer: { suggestionId: named.id, url: projectUrl(seat.project.id, REGISTER_PANE[input.kind]) }, suggested: [] };
   const said = saidOnWhatsApp(seat, [input.title, input.detail].filter(Boolean).join('. '), `fc:${seat.requestId}`);
   const photos = photosOf(seat, input.photoRefs, held);
   let shotsNote = '';
@@ -337,13 +344,7 @@ export function actRegister(
       : input.kind === 'risk'
         ? createChatProposal('add_risk', `Log risk: ${title}`, rationale, 'Creates an open risk on the register when a person accepts this.', { title, category: 'operational', cause: detail, impactType: 'operational', probability: 'possible', impactScore: 3, materiality: severity, ...(input.owner ? { owner: input.owner } : {}) } satisfies CreateRiskInput, author, { said })
         : createChatProposal('add_action', `Add action: ${title}`, rationale, 'Creates an open action on the register when a person accepts this.', { title, kind: 'clarification', owner: input.owner ?? seat.person.email, priority: severity, description: detail, ...(input.due ? { dueDate: input.due } : {}) } satisfies CreateActionInput, author, { said });
-  // Named by the request, so the same request done twice (its answer lost after the write) finds its row already there.
-  card.id = `prp_fc_${keyHash(seat)}`;
-  const named = (seat.project.chatProposals ?? []).find((made) => made.id === card.id);
-  if (named && named.kind !== card.kind) throw requestReused();
-  if (named) {
-    return { answer: { suggestionId: card.id, url: projectUrl(seat.project.id, REGISTER_PANE[input.kind]) }, suggested: [] };
-  }
+  card.id = cardId;
   seat.project.chatProposals = [...(seat.project.chatProposals ?? []), card];
   noteProjectEdit(seat.project, `Suggested on WhatsApp: ${card.title}.`, { actor: seat.person.email });
   const suggested = waitingSuggestions(seat.project).filter((item) => item.id === card.id);

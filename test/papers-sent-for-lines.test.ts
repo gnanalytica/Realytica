@@ -295,6 +295,14 @@ describe('answering the line when the paper is accepted', () => {
     assert.equal(p.evidence.length, rows + 1);
     assert.deepEqual(p.evidence.find((row) => row.id === opened.expectedEvidenceId)!.attachments.map((a) => a.storageKey), ['fc-doc-0123456789abcdef01234567.pdf']);
     assert.deepEqual(p.evidence.find((row) => row.id === recordId)!.attachments.map((a) => a.storageKey), ['fc-doc-fedcba9876543210fedcba98.pdf']);
+
+    // A row put back to owed after a wrong upload still takes the paper sent for it, beside the file it kept.
+    const expected = p.evidence.find((row) => row.id === opened.expectedEvidenceId)!;
+    expected.status = 'missing';
+    const third = sentCard(p, { title: 'Boundary survey 3', owed: opened.owed, evidenceId: opened.expectedEvidenceId });
+    third.payload.storageKey = 'fc-doc-00112233445566778899aabb.pdf';
+    assert.equal(commitChatProposal(p, third.id, LEAD).recordId, opened.expectedEvidenceId);
+    assert.equal(expected.status, 'received');
   });
 
   it('fills the row a check expects, adding none', () => {

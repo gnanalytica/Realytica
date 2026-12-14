@@ -730,11 +730,12 @@ export function commitChatProposal(
     const sentTo = typeof payload.department === 'string' && (DEPARTMENT_KEYS as readonly string[]).includes(payload.department) ? (payload.department as DepartmentKey) : undefined;
     if (sentTo && opts.mayDecide && !opts.mayDecide(sentTo)) throw decisionRefused('Filing a paper sent on WhatsApp', sentTo, opts.mayDecide);
     let existingId = typeof payload.evidenceId === 'string' ? payload.evidenceId : undefined;
-    // A paper sent for a document the checks expect fills its row. Where another paper filled that row since, this one is
-    // filed as a row of its own rather than put beside it unasked.
+    // A paper sent for a document the checks expect fills its row. Where another paper filled that row since (it is in
+    // hand, with a file), this one is filed as a row of its own rather than put beside it unasked. A row still owed takes it.
     if (existingId && owedRefOf(payload.owed)?.line === 'c') {
       const expected = project.evidence.find((e) => e.id === existingId);
-      if (expected && expected.attachments.some((a) => a.storageKey !== payload.storageKey)) existingId = undefined;
+      const stillOwed = !expected || expected.status === 'expected' || expected.status === 'missing' || expected.status === 'requested';
+      if (expected && !stillOwed && expected.attachments.some((a) => a.storageKey !== payload.storageKey)) existingId = undefined;
     }
     let evidence = existingId ? project.evidence.find((e) => e.id === existingId) : undefined;
     if (!evidence) {

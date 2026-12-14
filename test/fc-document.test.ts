@@ -138,7 +138,6 @@ describe('act op document', () => {
     const big = { ...fileRef('big.pdf'), sizeBytes: 15 * 1024 * 1024 + 1 };
     assert.deepEqual(await send('cora', 'doc-big', { file: big }), { status: 413, body: { error: 'too_large' } });
     assert.equal((await send('cora', 'doc-extra', { file: fileRef('x.pdf'), body: 'a replayed message' })).status, 400, 'a key the op does not have is refused');
-    assert.equal((await send('cora', 'doc-media-id', { file: { ...fileRef('y.pdf'), fcMediaId: '../../etc/passwd' } })).status, 400, 'Field Companion’s id of a file is a uuid');
   });
 
   it('a lead accepts it on WhatsApp: the paper is filed with its file, and the line it was sent for is in hand', async () => {
