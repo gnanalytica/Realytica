@@ -282,9 +282,11 @@ async function place(message: InboundMessage): Promise<Placed> {
   if (!target) return { tray: { tenantId: sole, reason: 'unknown_reference' } };
   await store.syncProject(target.projectId, { force: true });
   const project = store.data.projects?.find((held) => held.id === target.projectId);
-  const found = project && tenantOf(project) === target.tenantId ? dispatchByReference(project, reference) : undefined;
-  if (!project || !found || found.request.id !== target.requestId) return { tray: { tenantId: target.tenantId, reason: 'unknown_reference' } };
-  const hint = { tenantId: target.tenantId, projectId: project.id, requestId: found.request.id };
+  // The firm the project is in now: one moved to another firm (`routes/operator.ts`) takes its requests' replies with it, and its old firm is shown none.
+  const firm = project ? tenantOf(project) ?? target.tenantId : target.tenantId;
+  const found = project ? dispatchByReference(project, reference) : undefined;
+  if (!project || !found || found.request.id !== target.requestId) return { tray: { tenantId: firm, reason: 'unknown_reference' } };
+  const hint = { tenantId: firm, projectId: project.id, requestId: found.request.id };
   if (found.dispatch.expiresAt < message.receivedAt) return { tray: { ...hint, reason: 'expired' } };
   if (found.request.status !== 'sent') return { tray: { ...hint, reason: 'closed' } };
   if (!message.verified) return { tray: { ...hint, reason: 'unverified_sender' } };
