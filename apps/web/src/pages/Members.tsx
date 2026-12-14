@@ -138,7 +138,7 @@ export default function Members() {
                   </p>
                 </div>
                 <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
-                  {mayAdmin ? (
+                  {mayAdmin && !(m.role === 'owner' && !mayOwn) ? (
                     <PhoneInput
                       // Mounted afresh when the saved phone changes, so the field shows it as the server wrote it.
                       key={`${m.email}|${m.phone ?? ''}`}

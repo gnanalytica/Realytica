@@ -27,6 +27,7 @@ import {
   buildProjectGraph,
   certifiedReadout,
   changeStage,
+  chatPlaceLabel,
   constructionGate,
   createEngagement,
   createProject,
@@ -401,5 +402,11 @@ describe('Property management, no longer a function', () => {
     const held = read.evidence.find((row) => row.id === paper.id)!;
     assert.notEqual(documentWorkstream(read, held), 'commercial.operations');
     assert.doesNotThrow(() => buildProjectGraph(read));
+  });
+
+  it('names a place kept as it, a chat turn or a link, without the function', () => {
+    const label = chatPlaceLabel({ pane: 'workstream', fn: 'commercial.operations' });
+    assert.equal(typeof label, 'string');
+    assert.ok(!label.includes('Property management'));
   });
 });
