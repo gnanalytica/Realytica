@@ -257,3 +257,39 @@ describe('RLDI-9: a document that keeps changing while it is read', () => {
     assert.ok(held.data.flows?.some((flow) => flow.id === 'flw_read_busy'));
   });
 });
+
+describe('RLDI-3: a project whose write failed for another reason', () => {
+  it('is not named in the index, nor offered to the graph, while the rest is written', async () => {
+    const [a] = await twoInstances((s) => {
+      s.data.projects = [seedDemoProject()];
+    });
+    const old = a.data.projects![0]!;
+    const fresh = seedDemoProject();
+    fresh.id = `${old.id}-new`;
+    a.data.projects!.push(fresh);
+    old.description = 'Written';
+    touch(old);
+    const offered: string[] = [];
+    const spied = a as unknown as { offerGraph: (owed: Array<{ project: DdProject }>, gone: string[]) => Promise<unknown> };
+    const realOffer = spied.offerGraph.bind(a);
+    spied.offerGraph = async (owed, gone) => {
+      offered.push(...owed.map(({ project }) => project.id));
+      return realOffer(owed, gone);
+    };
+    const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+    storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+      if (args[0] === fresh.id) throw new Error('storage is down');
+      return realPut(...args);
+    };
+    try {
+      await assert.rejects(a.save(), /storage is down/);
+    } finally {
+      storageAdapter.putDocumentIf = realPut;
+    }
+    const core = (await storageAdapter.readStore())!;
+    assert.ok(!core.projectIds!.includes(fresh.id), 'a project with no document is not in the index');
+    assert.ok(core.projectIds!.includes(old.id));
+    assert.ok(!offered.includes(fresh.id), 'nor offered to the graph');
+    assert.equal((await stored()).data.projects!.find((p) => p.id === old.id)!.description, 'Written');
+  });
+});

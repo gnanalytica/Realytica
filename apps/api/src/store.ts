@@ -1172,8 +1172,10 @@ export class Store {
         this.memoryGone.add(id);
       }
     }
+    // Only what was written: a copy whose write failed is not the store's, and the graph is an index over the store.
+    const landed = changed.filter((project) => !unwritten.includes(project.id));
     const run = await this.offerGraph(
-      changed.flatMap(project => {
+      landed.flatMap(project => {
         const revision = this.graphOwed.get(project.id);
         return revision === undefined ? [] : [{ project, revision }];
       }),
@@ -1186,7 +1188,6 @@ export class Store {
     this.remember(true);
 
     // Then tell people of alerts. Sent after the write, so an alert nobody can open is never mailed, and only for what was written.
-    const landed = changed.filter((project) => !unwritten.includes(project.id));
     if (raised.size) {
       const { notifyRaised } = await import('./notify');
       for (const project of landed) {
@@ -1376,7 +1377,9 @@ export class Store {
   private async writeCore(live: Set<string>): Promise<void> {
     const mine = coreSnapshot(this.data);
     const changed = [...mine].filter(([key, json]) => this.coreBaseline.get(key) !== json).map(([key]) => key);
-    const created = [...live].filter((id) => !this.indexed.has(id));
+    // Only a project whose document is written: one held here whose write failed is not named in the index, where it
+    // would name nothing if this instance went before it was written.
+    const created = [...live].filter((id) => !this.indexed.has(id) && this.persistedAt.has(id));
     const removed = [...this.indexed].filter((id) => !live.has(id));
     if (!changed.length && !created.length && !removed.length) return;
 

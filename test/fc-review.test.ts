@@ -574,3 +574,37 @@ describe('XR-8: a project with more late milestones than a list holds', () => {
     assert.equal(status.body.milestones.counts.late, 35);
   });
 });
+
+describe('RLDI-3 on the web: a save refused on another project', () => {
+  it('tells the person their own change was saved, not to make it again', async () => {
+    const { store, StoreConflict } = await import('../apps/api/src/store');
+    const real = store.save.bind(store);
+    // Every save the request makes (memory's too) is refused elsewhere, after writing.
+    store.save = async () => {
+      await real();
+      throw new StoreConflict(undefined, { projects: ['prj_somebody_elses'], workspace: false });
+    };
+    let answer: { status: number; body: any };
+    try {
+      answer = await call('PATCH', `/api/projects/${lake.id}`, { token: owner(), body: { description: 'Saved though another project was not' } });
+    } finally {
+      store.save = real;
+    }
+    assert.equal(answer.status, 409);
+    assert.equal(answer.body.saved, true);
+    assert.match(answer.body.error, /Your change was saved/);
+    assert.equal((await project(lake.id)).description, 'Saved though another project was not');
+    // Its own project refused, the person is told to make it again, as before.
+    store.save = async () => {
+      throw new StoreConflict(undefined, { projects: [lake.id], workspace: false });
+    };
+    try {
+      answer = await call('PATCH', `/api/projects/${lake.id}`, { token: owner(), body: { description: 'Refused' } });
+    } finally {
+      store.save = real;
+    }
+    assert.equal(answer.status, 409);
+    assert.equal(answer.body.saved, undefined);
+    assert.match(answer.body.error, /make yours again/);
+  });
+});
