@@ -997,6 +997,9 @@ export class Store {
       }
     };
     for (const project of changed) {
+      // This very copy is already on its way, by a save that overlaps this one: that save worked out what it means and
+      // took what was due, and writes it. Nothing is taken here that its write would not carry.
+      if (this.outCopy.get(project.id) === project.updatedAt) continue;
       try {
         const due = tell!.tellOnSave(project);
         if (due.length) told.set(project.id, due);
@@ -1009,7 +1012,22 @@ export class Store {
       // Off the list since this save began: it is being removed, or has been, and its document is not written back.
       if (!(this.data.projects ?? []).includes(project)) continue;
       // This very copy is on its way already, by a save that overlaps this one: that save writes it and answers for it.
-      if (this.outCopy.get(project.id) === project.updatedAt) continue;
+      // It began after this one took what was due, so its copy carries that: what this save took is sent once that
+      // write lands, and given back if it does not.
+      if (this.outCopy.get(project.id) === project.updatedAt) {
+        const due = told.get(project.id);
+        const landing = this.writing.get(project.id);
+        if (due) {
+          finishAfterReply(
+            (async () => {
+              await landing;
+              if (this.persistedAt.get(project.id) === project.updatedAt) await tell!.sendAfterSave(project, due);
+              else untakeTell(project, due.flatMap((message) => message.ids));
+            })(),
+          );
+        }
+        continue;
+      }
       // After any write of the same document this instance already has out, so the two do not refuse each other.
       const prior = this.writing.get(project.id);
       const put = (async () => {
@@ -1035,8 +1053,14 @@ export class Store {
         }
         throw err;
       }
-      // Not written: taken off the list meanwhile, or already written by a save that overlapped this one.
-      if (wrote === undefined) continue;
+      // Not written: taken off the list meanwhile, or already written by a save that overlapped this one. That save's
+      // copy was made after this one took what was due, so it carries it: it is sent. Off the list, it is given back.
+      if (wrote === undefined) {
+        const due = told.get(project.id);
+        if (due && this.persistedAt.get(project.id) === project.updatedAt) finishAfterReply(tell!.sendAfterSave(project, due));
+        else if (due) untakeTell(project, due.flatMap((message) => message.ids));
+        continue;
+      }
       // The copy written, which a request may have moved on from while the write was out: that change is the next save's.
       this.persistedAt.set(project.id, wrote.updatedAt);
       this.graphOwed.set(project.id, wrote.revision);
