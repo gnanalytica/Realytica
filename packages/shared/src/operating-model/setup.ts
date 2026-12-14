@@ -4,7 +4,7 @@
  *
  * The parts were added one at a time and each said its own state on its own
  * page: the Drive folder on Documents, the report day on Reports, keys and
- * webhooks on Integrations, mail and WhatsApp as asides wherever something
+ * webhooks on Integrations, mail as an aside wherever something
  * could not be sent. This reads the same facts into one list. A row is
  * working, not set up (with what is needed, in a sentence a partner can act
  * on or forward, and the exact setting for whoever runs the deployment),
@@ -14,7 +14,6 @@
  */
 import { connectorStanding, type ProjectConnector } from './connectors';
 import type { LawSource } from './law-watch';
-import type { OutsideChannel } from './outside-replies';
 import { reportDaySaid, type ReportDaySetting } from './report-day';
 
 export type SetupStanding = 'working' | 'not_set_up' | 'failing' | 'not_used';
@@ -66,7 +65,8 @@ export interface SetupChannel {
 export interface SetupFacts {
   /** Whether mail can leave for the firm's own people. */
   mail: boolean;
-  channels: Record<OutsideChannel, SetupChannel>;
+  /** Requests leave by email only: WhatsApp is Field Companion's. */
+  channels: { email: SetupChannel };
   folders: { configured: boolean; address?: string };
   /** Whether the timer that runs the daily and hourly work may call in. */
   timer: boolean;
@@ -148,7 +148,6 @@ export function setupShown(facts: SetupFacts): SetupShown {
           settings: [facts.names.mail],
         },
     channelRow('request_email', 'Requests by email', facts.channels.email, 'The same Resend account, a mail domain for replies to come back to, and the two secrets that prove a reply is genuine.'),
-    channelRow('request_whatsapp', 'Requests by WhatsApp', facts.channels.whatsapp, 'A WhatsApp Business number on Meta’s Cloud API, with a message template Meta has approved.'),
     facts.folders.configured
       ? { key: 'folders', label: 'Google Drive', standing: 'working', says: `Share a folder with ${facts.folders.address ?? 'the firm’s Drive address'} as a viewer, then connect it on the project’s Documents.` }
       : {

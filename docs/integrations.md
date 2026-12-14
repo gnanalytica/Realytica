@@ -110,6 +110,39 @@ export function verify(secret, headers, rawBody) {
 
 Only to a public address over `https`. An address inside the deployment's own network is refused: loopback, private ranges, link-local (where a cloud keeps its metadata endpoint), carrier NAT, and any IPv6 address that is not global unicast. A name is looked up and every answer checked when the endpoint is registered, and again by the connection that makes each delivery, so a name that later comes to point inside reaches nothing. An address carrying a user name or password is refused.
 
+## Field Companion
+
+Field Companion is the one assistant on WhatsApp for every product. Realytica keeps its web chat and its record; Field Companion takes WhatsApp. What follows is the part of the link Realytica has today. Linking a firm, the signed calls each way and the directory come next.
+
+### No WhatsApp of Realytica's own
+
+Realytica does not send on WhatsApp and takes nothing in from it. A request to an outside party goes by email (`POST /api/outside/projects/:projectId/requests/:requestId/send` with `{ channel?: 'email', to }`); any other channel is refused with `400`. There is no `/api/outside/hooks/whatsapp`, and the `REALYTICA_WHATSAPP_*` settings are read by nothing. A request sent on WhatsApp before this, and a reply that came back on it, stay on the project as they were and read "sent by WhatsApp" (`OutsideChannel` keeps `whatsapp` for that).
+
+### People and their phones
+
+People are found by phone. A firm member (membership) and a collaborator on a project (grant) can each carry one:
+
+- kept in E.164: `+`, the country code and the number, digits only (`+919800000000`);
+- read from what a person types by `normalisePhone` (`packages/shared/src/operating-model/phone.ts`): spaces, dashes, dots and brackets go; a 10-digit Indian number gains `+91`, with or without its leading `0` or `91`; `00` before a country code reads as `+`; anything else is refused, not guessed at;
+- the person's, not one record's: set on the member list, on an invite, or on a project grant, it goes on their membership and on every grant they hold in the firm;
+- one phone names at most one person in a firm: a phone somebody else in the firm holds is refused with `409`;
+- optional: a record without one reads as before. A stored phone written by hand is read into the one shape when the workspace is read, and one that is not a phone is not kept.
+
+| Route | Body | |
+|---|---|---|
+| `POST /api/members` | `{ email, role, phone? }` | Invite, with a phone |
+| `PATCH /api/members/:email` | `{ role?, phone? }` | Change the role, the phone, or both. `phone: ''` or `null` takes it off |
+| `POST /api/projects/:projectId/people` | `{ email, …reach, phone? }` | Add a collaborator, with a phone |
+| `PATCH /api/projects/:projectId/people/:grantId` | `{ …reach, phone? }` | Change their reach or their phone |
+
+`GET /api/members` and `GET /api/projects/:projectId/people` answer each person's `phone` where one is set. A phone that is not one answers `400`.
+
+Field Companion names people by reference: a firm member `m:<membershipId>`, a collaborator `g:<grantId>`. A grant has its id (`grn_…`). A membership has none yet; it is given one with the rest of the link.
+
+### A second firm
+
+One deployment can hold more than one firm, each seeing only its own. A firm is added by whoever runs the deployment (`POST /api/operator/firms`, see [docs/auth.md](auth.md)), with its first owner invited by email. A link to Field Companion is per firm.
+
 ## Settings
 
 | Variable | What it does |

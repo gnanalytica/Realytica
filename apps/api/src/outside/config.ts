@@ -13,13 +13,9 @@
  *   RESEND_WEBHOOK_SECRET   the signing secret of the `email.received` webhook (`whsec_…`)
  *   REQUEST_FROM            optional: who a request is from; `ALERT_FROM` otherwise, else `requests@` the inbound domain
  *
- * WhatsApp (Meta's Cloud API):
- *   WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID   send, and download media
- *   WHATSAPP_TEMPLATE         the approved template a request goes out as: four body values
- *   WHATSAPP_TEMPLATE_LANGUAGE  optional, `en` otherwise
- *   WHATSAPP_APP_SECRET       checks `X-Hub-Signature-256` on what Meta posts
- *   WHATSAPP_VERIFY_TOKEN     answers Meta's handshake when the webhook is registered
- *   WHATSAPP_GRAPH_VERSION    optional, `v23.0` otherwise
+ * Requests go out by email only. WhatsApp is Field Companion's: a request
+ * sent on WhatsApp before that stays on its project as it was sent, and
+ * reads "sent by WhatsApp".
  *
  * A reference is `<code>-<signature>`: sixteen random letters, and twenty
  * more that are an HMAC of them under `OUTSIDE_SECRET`. It cannot be guessed
@@ -28,9 +24,8 @@
  * (`rememberReference`), so any instance can find the request it belongs to.
  */
 
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { envName, readEnv } from '@realytica/agents';
-import type { OutsideChannel } from '@realytica/shared';
 import { storageAdapter } from '../storage';
 
 export interface ChannelStatus {
@@ -45,10 +40,10 @@ function standing(send: string[], receive: string[]): ChannelStatus {
   return { send: absent(send).length === 0, receive: absent(receive).length === 0, missing: [...new Set([...absent(send), ...absent(receive)])].map(envName) };
 }
 
-export function outsideStatus(): Record<OutsideChannel, ChannelStatus> {
+/** The one channel a request leaves by. */
+export function outsideStatus(): { email: ChannelStatus } {
   return {
     email: standing(['RESEND_API_KEY', 'OUTSIDE_SECRET', 'INBOUND_EMAIL_DOMAIN'], ['RESEND_API_KEY', 'OUTSIDE_SECRET', 'RESEND_WEBHOOK_SECRET']),
-    whatsapp: standing(['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_TEMPLATE', 'OUTSIDE_SECRET'], ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN', 'OUTSIDE_SECRET']),
   };
 }
 
@@ -119,8 +114,6 @@ export interface ReferenceTarget {
 
 const REFERENCES = 'outside-references';
 
-const quotedKey = (providerId: string): string => `quoted-${createHash('sha256').update(providerId).digest('hex').slice(0, 40)}.json`;
-
 export async function rememberReference(reference: string, target: ReferenceTarget): Promise<void> {
   await storageAdapter.putDocument(REFERENCES, `${reference}.json`, Buffer.from(JSON.stringify(target)), 'application/json');
 }
@@ -136,16 +129,4 @@ export async function referenceTarget(reference: string): Promise<ReferenceTarge
   if (!bytes) return undefined;
   const held = JSON.parse(bytes.toString('utf-8')) as Partial<ReferenceTarget>;
   return held.tenantId && held.projectId && held.requestId ? { tenantId: held.tenantId, projectId: held.projectId, requestId: held.requestId } : undefined;
-}
-
-/** A WhatsApp message a reply may quote, and the reference it went out with. */
-export async function rememberQuoted(providerId: string, reference: string): Promise<void> {
-  await storageAdapter.putDocument(REFERENCES, quotedKey(providerId), Buffer.from(JSON.stringify({ reference })), 'application/json');
-}
-
-export async function quotedReference(providerId: string): Promise<string | undefined> {
-  const bytes = await storageAdapter.getDocument(REFERENCES, quotedKey(providerId));
-  if (!bytes) return undefined;
-  const reference = (JSON.parse(bytes.toString('utf-8')) as { reference?: unknown }).reference;
-  return typeof reference === 'string' ? reference : undefined;
 }

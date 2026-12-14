@@ -744,7 +744,7 @@ export function PapersOwedCard({
       for (const [held, itemIds] of byDesk) await workspaceApi.askForChecklist(project.id, { department: held, itemIds, recipient: recipient.trim() || undefined, dueAt: dueAt || undefined });
       setPicked(new Set());
       await refresh();
-      toast(`Asked for ${chosen.length} paper${chosen.length === 1 ? '' : 's'}. Send each request by email or WhatsApp from its line.`, 'good');
+      toast(`Asked for ${chosen.length} paper${chosen.length === 1 ? '' : 's'}. Send each request by email from its line.`, 'good');
     } catch (e) {
       await refresh().catch(() => undefined);
       toast(e instanceof Error ? e.message : 'Could not ask for them', 'critical');

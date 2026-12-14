@@ -2833,8 +2833,9 @@ export interface ProjectRequest {
   answeredAt?: string;
   /** The checklist lines one request covers, when it was raised from a checklist: everything one party owes. */
   checklistItemIds?: string[];
-  /** Where it was last sent, when it left the firm by email or WhatsApp (`outside-replies.ts`). */
+  /** Where it was last sent, when it left the firm by email (`outside-replies.ts`). */
   recipientEmail?: string;
+  /** Where one sent on WhatsApp, before requests went by email only, was last sent. Kept as it was. */
   recipientPhone?: string;
   /** Each sending of it to the outside party, with the reference a reply names it by. */
   dispatches?: import('./outside-replies').RequestDispatch[];

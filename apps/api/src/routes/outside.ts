@@ -4,7 +4,7 @@
  * For the firm's own people (`/api/outside`, behind sign-in):
  *
  * GET    /status                                                    which channels this deployment has set up, and what is missing
- * POST   /projects/:projectId/requests/:requestId/send              send a request by email or WhatsApp
+ * POST   /projects/:projectId/requests/:requestId/send              send a request by email
  * POST   /projects/:projectId/requests/:requestId/replies/:replyId/confirm    a person confirms a reply answers the request
  * POST   /projects/:projectId/requests/:requestId/replies/:replyId/set-aside  a person says it does not
  * GET    /tray                                                      what waits to be sorted
@@ -18,16 +18,18 @@
  * from a checklist takes somebody who may edit in that checklist's
  * department, as the checklist itself does.
  *
- * For the providers (`/api/outside/hooks`, ahead of sign-in, each behind its
- * own signature):
+ * For the provider (`/api/outside/hooks`, ahead of sign-in, behind its own
+ * signature):
  *
  * POST   /hooks/resend      Resend's `email.received`, signed as Svix signs
- * GET    /hooks/whatsapp    Meta's handshake when the webhook is registered
- * POST   /hooks/whatsapp    Meta's messages, signed with the app secret
  *
- * These read the body as bytes, since a signature is over what arrived and
- * not over what it parses to. A channel that is not set up answers 503 and
+ * This reads the body as bytes, since a signature is over what arrived and
+ * not over what it parses to. When email is not set up it answers 503 and
  * does nothing. What a message becomes is `outside/inbound.ts`'s to say.
+ *
+ * Requests leave by email only. WhatsApp is Field Companion's: Realytica
+ * sends nothing on it and takes nothing in from it. A request sent on
+ * WhatsApp before that stays on its project as it was, sent by WhatsApp.
  */
 
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
@@ -38,12 +40,10 @@ import {
   addressOf,
   confirmReply,
   departmentRole,
-  foldPhone,
   nameOf,
   reachesEveryProject,
   recordDispatch,
   requestEmail,
-  requestTemplateValues,
   roleCanEdit,
   setAsideReply,
   type DdProject,
@@ -52,9 +52,9 @@ import {
 import { accessTo } from '../auth/access';
 import { needs, principalOf } from '../auth/middleware';
 import { workspaceOnly } from '../auth/project-guard';
-import { forgetReference, mintReference, outsideStatus, referencesIn, rememberQuoted, rememberReference, replyAddress } from '../outside/config';
+import { forgetReference, mintReference, outsideStatus, referencesIn, rememberReference, replyAddress } from '../outside/config';
 import { discardTrayItem, fileTrayItem, readTray, takeIn, trayPaper, type InboundMessage, type InboundOutcome } from '../outside/inbound';
-import { ProviderRefused, receivedAttachments, receivedEmail, resendWebhookHolds, sendRequestEmail, sendRequestWhatsApp, whatsappHandshakeHolds, whatsappMedia, whatsappWebhookHolds } from '../outside/providers';
+import { ProviderRefused, receivedAttachments, receivedEmail, resendWebhookHolds, sendRequestEmail } from '../outside/providers';
 import { store } from '../store';
 import { documentDisposition, resolveServedType } from './document-file';
 
@@ -122,10 +122,7 @@ function mayActOn(req: Request, res: Response, project: DdProject, request: Proj
   return true;
 }
 
-const sendSchema = z.discriminatedUnion('channel', [
-  z.object({ channel: z.literal('email'), to: z.string().trim().email().max(254) }),
-  z.object({ channel: z.literal('whatsapp'), to: z.string().trim().regex(/^\+?[0-9][0-9 ()-]{6,22}$/) }),
-]);
+const sendSchema = z.object({ channel: z.literal('email').default('email'), to: z.string().trim().email().max(254) });
 
 outsideRouter.post('/projects/:projectId/requests/:requestId/send', async (req, res) => {
   const params = req.params as Params;
@@ -135,7 +132,7 @@ outsideRouter.post('/projects/:projectId/requests/:requestId/send', async (req, 
   if (!request || !mayActOn(req, res, project, request)) return;
   const parsed = sendSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Say how to send it, email or WhatsApp, and the address or number to send it to.' });
+    res.status(400).json({ error: 'Give the email address to send it to. Requests go out by email; WhatsApp is Field Companion’s.' });
     return;
   }
   if (request.status === 'answered' || request.status === 'cancelled') {
@@ -143,11 +140,11 @@ outsideRouter.post('/projects/:projectId/requests/:requestId/send', async (req, 
     return;
   }
   const { channel } = parsed.data;
-  const status = outsideStatus()[channel];
+  const status = outsideStatus().email;
   const reference = status.send ? mintReference() : undefined;
-  const to = channel === 'email' ? parsed.data.to.toLowerCase() : foldPhone(parsed.data.to);
-  if (!reference || !to) {
-    res.status(!to ? 400 : 409).json({ error: !to ? 'That is not a phone number with its country code.' : `${channel === 'email' ? 'Email' : 'WhatsApp'} is not set up on this deployment. Missing: ${status.missing.join(', ')}.` });
+  const to = parsed.data.to.toLowerCase();
+  if (!reference) {
+    res.status(409).json({ error: `Email is not set up on this deployment. Missing: ${status.missing.join(', ')}.` });
     return;
   }
   const me = principalOf(req);
@@ -155,14 +152,8 @@ outsideRouter.post('/projects/:projectId/requests/:requestId/send', async (req, 
   try {
     // Kept before anything is sent: a reply can come back before this request has finished.
     await rememberReference(reference, { tenantId, projectId: project.id, requestId: request.id });
-    let providerId: string | undefined;
-    if (channel === 'email') {
-      const firm = store.data.tenants?.find((held) => held.id === tenantId)?.name;
-      providerId = await sendRequestEmail({ to, replyTo: replyAddress(reference)!, ...requestEmail(project, request, reference, firm) });
-    } else {
-      providerId = await sendRequestWhatsApp(to, requestTemplateValues(project, request, reference));
-      if (providerId) await rememberQuoted(providerId, reference);
-    }
+    const firm = store.data.tenants?.find((held) => held.id === tenantId)?.name;
+    const providerId = await sendRequestEmail({ to, replyTo: replyAddress(reference)!, ...requestEmail(project, request, reference, firm) });
     const at = new Date();
     recordDispatch(project, request.id, { channel, to, at: at.toISOString(), by: actorOf(me), reference, expiresAt: new Date(at.getTime() + OUTSIDE_LIMITS.referenceDays * 86_400_000).toISOString(), ...(providerId ? { providerId } : {}) });
     await store.save();
@@ -170,8 +161,8 @@ outsideRouter.post('/projects/:projectId/requests/:requestId/send', async (req, 
   } catch (err) {
     await forgetReference(reference).catch(() => undefined);
     if (err instanceof ProviderRefused || (err as Error).name === 'AbortError' || err instanceof TypeError) {
-      console.warn(`[outside] sending a request by ${channel} failed: ${(err as Error).message}`);
-      res.status(502).json({ error: `It was not sent: the ${channel === 'email' ? 'email' : 'WhatsApp'} service did not take it. Nothing was recorded.` });
+      console.warn(`[outside] sending a request by email failed: ${(err as Error).message}`);
+      res.status(502).json({ error: 'It was not sent: the email service did not take it. Nothing was recorded.' });
       return;
     }
     res.status(400).json({ error: err instanceof Error ? err.message : 'Could not send that request' });
@@ -331,105 +322,6 @@ outsideHooksRouter.post('/resend', async (req, res) => {
   } catch (err) {
     // Not kept: answered as a failure, so Resend sends it again.
     console.warn(`[outside] an inbound email could not be taken in: ${(err as Error).message}`);
-    res.status(500).json({ error: 'Could not take that in.' });
-  }
-});
-
-outsideHooksRouter.get('/whatsapp', (req, res) => {
-  if (!whatsappHandshakeHolds(req.query['hub.mode'], req.query['hub.verify_token'])) {
-    res.status(403).json({ error: 'Forbidden' });
-    return;
-  }
-  res.status(200).type('text/plain').send(String(req.query['hub.challenge'] ?? ''));
-});
-
-const mediaSchema = z.object({ id: z.string().regex(/^[0-9a-zA-Z_.:-]{1,200}$/), mime_type: z.string().max(200).optional(), filename: z.string().max(400).optional(), caption: z.string().max(4000).optional() });
-const whatsappMessageSchema = z
-  .object({
-    from: z.string().max(40),
-    id: z.string().min(1).max(400),
-    timestamp: z.string().max(20).optional(),
-    type: z.string().max(40),
-    text: z.object({ body: z.string().max(8000) }).optional(),
-    document: mediaSchema.optional(),
-    image: mediaSchema.optional(),
-    context: z.object({ id: z.string().max(400).optional() }).passthrough().optional(),
-  })
-  .passthrough();
-const whatsappSchema = z.object({
-  object: z.string(),
-  entry: z
-    .array(
-      z.object({
-        changes: z
-          .array(z.object({ value: z.object({ contacts: z.array(z.object({ wa_id: z.string().optional(), profile: z.object({ name: z.string().optional() }).optional() }).passthrough()).optional(), messages: z.array(z.unknown()).optional() }).passthrough() }).passthrough())
-          .optional(),
-      }).passthrough(),
-    )
-    .max(100),
-});
-
-/** Messages taken from one post. Meta may batch; past this the rest are left for its next try. */
-const MESSAGES_PER_POST = 50;
-
-const extensionOf = (mimeType: string | undefined): string => ({ 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'application/pdf': '.pdf' })[mimeType ?? ''] ?? '';
-
-/** The answer to Meta, apart from the wire. A post is answered 200 only when every message in it was kept or was a repeat. */
-export async function whatsappHook(signature: string | undefined, raw: Buffer): Promise<{ status: number; body: { outcomes: InboundOutcome[] } | { error: string } }> {
-  if (!outsideStatus().whatsapp.receive) return { status: 503, body: { error: 'Inbound WhatsApp is not set up.' } };
-  if (!whatsappWebhookHolds(signature, raw)) return { status: 401, body: { error: 'Unauthorized' } };
-  const post = whatsappSchema.safeParse(parsed(raw));
-  if (!post.success || post.data.object !== 'whatsapp_business_account') return { status: 200, body: { outcomes: [] } };
-  const outcomes: InboundOutcome[] = [];
-  let failed = false;
-  for (const entry of post.data.entry) {
-    for (const change of entry.changes ?? []) {
-      for (const sent of change.value.messages ?? []) {
-        if (outcomes.length >= MESSAGES_PER_POST) break;
-        const held = whatsappMessageSchema.safeParse(sent);
-        // A reaction, a sticker, a voice note, a location: not words and not a paper.
-        if (!held.success || !['text', 'document', 'image'].includes(held.data.type)) continue;
-        const message = held.data;
-        const from = foldPhone(message.from);
-        if (!from) continue;
-        const media = message.type === 'document' ? message.document : message.type === 'image' ? message.image : undefined;
-        const text = message.text?.body ?? media?.caption;
-        const at = Number(message.timestamp);
-        const name = change.value.contacts?.find((contact) => foldPhone(contact.wa_id) === from)?.profile?.name;
-        try {
-          outcomes.push(
-            await takeIn({
-              channel: 'whatsapp',
-              deliveryId: `whatsapp:${message.id}`,
-              from,
-              ...(name ? { fromName: name } : {}),
-              receivedAt: (Number.isFinite(at) && at > 0 ? new Date(at * 1000) : new Date()).toISOString(),
-              ...(text ? { text } : {}),
-              references: referencesIn(text),
-              ...(message.context?.id ? { quotedProviderId: message.context.id } : {}),
-              // Meta delivers only what came from the number it names.
-              verified: true,
-              files: media ? [whatsappMedia(media.id, media.filename ?? `whatsapp-${message.type}-${message.timestamp ?? Date.now()}${extensionOf(media.mime_type)}`, media.mime_type ?? 'application/octet-stream')] : [],
-            }),
-          );
-        } catch (err) {
-          failed = true;
-          console.warn(`[outside] a WhatsApp message could not be taken in: ${(err as Error).message}`);
-        }
-      }
-    }
-  }
-  return failed ? { status: 500, body: { error: 'Could not take that in.' } } : { status: 200, body: { outcomes } };
-}
-
-outsideHooksRouter.post('/whatsapp', async (req, res) => {
-  try {
-    const { status, body } = await whatsappHook(header(req, 'x-hub-signature-256'), rawOf(req));
-    if (status === 200) console.log(`[outside] whatsapp ${JSON.stringify(body)}`);
-    res.status(status).json(body);
-  } catch (err) {
-    // Not kept: answered as a failure, so Meta sends it again.
-    console.warn(`[outside] a WhatsApp post could not be taken in: ${(err as Error).message}`);
     res.status(500).json({ error: 'Could not take that in.' });
   }
 });

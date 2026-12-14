@@ -71,7 +71,7 @@ app.set('trust proxy', 1);
 app.use(securityHeaders());
 routeAsyncErrors(app);
 app.use(cors(corsPolicy()));
-// What an email or WhatsApp provider posts: ahead of the JSON reader, since each is checked by a signature over its bytes, and ahead of sign-in.
+// What the email provider posts: ahead of the JSON reader, since it is checked by a signature over its bytes, and ahead of sign-in.
 app.use('/api/outside/hooks', outsideHooksRouter);
 app.use(express.json({ limit: '2mb' }));
 

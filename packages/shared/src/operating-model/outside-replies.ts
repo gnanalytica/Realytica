@@ -1,7 +1,7 @@
 /**
  * A request that leaves the firm, and what comes back.
  *
- * A request is sent to an outside party by email or WhatsApp (`RequestDispatch`),
+ * A request is sent to an outside party by email (`RequestDispatch`),
  * carrying a reference that names it. What that party sends back is a reply
  * (`RequestReply`): who sent it, when, their words and their papers. A reply
  * is somebody outside the firm speaking, so it settles nothing by itself:
@@ -28,6 +28,11 @@ import { receiveChecklistItem } from './checklist';
 import { patchRequest } from './project-requests';
 import type { DdProject, ProjectRequest } from './types';
 
+/**
+ * How a request went out, or how a reply came back. Requests go out by email
+ * only now; WhatsApp is Field Companion's. `whatsapp` stays so a request sent
+ * on WhatsApp before that, and its reply, read as they were: sent by WhatsApp.
+ */
 export type OutsideChannel = 'email' | 'whatsapp';
 
 export const OUTSIDE_CHANNEL_LABEL: Record<OutsideChannel, string> = { email: 'Email', whatsapp: 'WhatsApp' };
@@ -251,16 +256,6 @@ export function requestEmail(project: Pick<DdProject, 'name' | 'reference'>, req
     `Reference: ${reference}`,
   ];
   return { subject: `${oneLine(project.name)}: ${oneLine(request.title)}`.slice(0, OUTSIDE_LIMITS.subject), text: lines.join('\n') };
-}
-
-/**
- * The four values a WhatsApp template for a request takes, in order: the
- * project, what is asked for, when it is needed, and the reference. A
- * template value holds no line break and no run of spaces.
- */
-export function requestTemplateValues(project: Pick<DdProject, 'name'>, request: ProjectRequest, reference: string): [string, string, string, string] {
-  const value = (text: string, max: number): string => oneLine(text).slice(0, max) || '-';
-  return [value(project.name, 120), value(request.title, 300), request.dueAt ? request.dueAt.slice(0, 10) : 'as soon as you can', reference];
 }
 
 function findRequest(project: DdProject, requestId: string): ProjectRequest {

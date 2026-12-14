@@ -113,31 +113,24 @@ export function RequestReplies({ projectId, request, onChanged }: { projectId: s
   );
 }
 
-/** Send a request to the outside party by email or WhatsApp. A channel that is not set up says so and sends nothing. */
+/** Send a request to the outside party by email. When email is not set up it says so and sends nothing. WhatsApp is Field Companion's. */
 export function SendRequestModal({ projectId, request, onClose, onSent }: { projectId: string; request: ProjectRequest | null; onClose: () => void; onSent: () => void | Promise<void> }) {
   const toast = useToast();
   const [status, setStatus] = useState<OutsideStatus | null>(null);
-  const [channel, setChannel] = useState<OutsideChannel>('email');
   const [to, setTo] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!request) return;
-    setChannel('email');
     setTo(request.recipientEmail ?? (request.recipient.includes('@') ? request.recipient : ''));
     void outsideApi.status().then(setStatus, () => setStatus(null));
   }, [request]);
-
-  function pick(next: OutsideChannel) {
-    setChannel(next);
-    setTo(next === 'email' ? (request?.recipientEmail ?? (request?.recipient.includes('@') ? request.recipient : '')) : (request?.recipientPhone ?? ''));
-  }
 
   async function send() {
     if (!request) return;
     setBusy(true);
     try {
-      await outsideApi.send(projectId, request.id, { channel, to: to.trim() });
+      await outsideApi.send(projectId, request.id, { channel: 'email', to: to.trim() });
       toast(`Sent to ${to.trim()}`, 'good');
       await onSent();
       onClose();
@@ -148,7 +141,7 @@ export function SendRequestModal({ projectId, request, onClose, onSent }: { proj
     }
   }
 
-  const ready = status?.[channel].send ?? false;
+  const ready = status?.email.send ?? false;
   return (
     <Modal
       open={Boolean(request)}
@@ -164,17 +157,11 @@ export function SendRequestModal({ projectId, request, onClose, onSent }: { proj
     >
       <div className="space-y-3">
         <p className="text-[13px] font-medium text-ink">{request?.title}</p>
-        <Field label="Send by">
-          <Select value={channel} onChange={(e) => pick(e.target.value as OutsideChannel)}>
-            <option value="email">Email</option>
-            <option value="whatsapp">WhatsApp</option>
-          </Select>
-        </Field>
-        <Field label={channel === 'email' ? 'Their email' : 'Their number, with country code'} required>
-          <Input value={to} onChange={(e) => setTo(e.target.value)} type={channel === 'email' ? 'email' : 'tel'} placeholder={channel === 'email' ? 'name@firm.example' : '+91 90000 00000'} />
+        <Field label="Their email" required>
+          <Input value={to} onChange={(e) => setTo(e.target.value)} type="email" placeholder="name@firm.example" />
         </Field>
         <p className="text-[12px] text-ink-muted">
-          {status && !ready ? `${OUTSIDE_CHANNEL_LABEL[channel]} is not set up yet. Set up says what is needed.` : 'Their reply comes back here and waits for you to confirm it.'}
+          {status && !ready ? 'Email is not set up yet. Set up says what is needed.' : 'Their reply comes back here and waits for you to confirm it.'}
         </p>
       </div>
     </Modal>
@@ -217,7 +204,7 @@ export function ToSortCard({ projects, requests, onFiled }: { projects: Array<{ 
   }
 
   const openRequests = requests.filter((row) => row.projectId === projectId && (row.request.status === 'sent' || row.request.status === 'draft'));
-  const listening = status ? status.email.receive || status.whatsapp.receive : true;
+  const listening = status ? status.email.receive : true;
   return (
     <Card>
       <CardHeader
@@ -228,7 +215,7 @@ export function ToSortCard({ projects, requests, onFiled }: { projects: Array<{ 
       />
       <CardBody>
         {items.length === 0 ? (
-          <p className="py-2 text-[13px] text-ink-muted">{listening ? 'Replies that cannot be placed wait here.' : 'Replies by email and WhatsApp are not set up, so nothing arrives here. Set up says what is needed.'}</p>
+          <p className="py-2 text-[13px] text-ink-muted">{listening ? 'Replies that cannot be placed wait here.' : 'Replies by email are not set up, so nothing arrives here. Set up says what is needed.'}</p>
         ) : (
           <ul className="divide-y divide-hairline">
             {items.map((item) => (
