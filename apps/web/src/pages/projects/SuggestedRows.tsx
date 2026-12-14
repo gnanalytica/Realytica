@@ -7,7 +7,7 @@ import { LiveRow } from './LiveRow';
 
 /** Where a suggested row came from: the person's words in the chat, the papers it rests on, or the day it was raised. */
 export function rowSource(project: DdProject, card: ChatProposal): string {
-  if (card.said) return `said in chat by ${person(card.said.by)}, ${daySaid(card.said.at)}`;
+  if (card.said) return `said ${card.said.via === 'whatsapp' ? 'on WhatsApp' : 'in chat'} by ${person(card.said.by)}, ${daySaid(card.said.at)}`;
   const papers = (card.citedEvidenceIds ?? []).flatMap((id) => project.evidence.find((row) => row.id === id)?.title ?? []);
   if (papers.length) return `from ${papers.join(', ')}`;
   return `${card.chat ? 'suggested in the chat' : 'suggested'}, ${daySaid(card.createdAt)}`;

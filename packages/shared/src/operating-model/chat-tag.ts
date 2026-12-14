@@ -24,6 +24,8 @@ export interface ChatInHand {
   /** What they said, whole. */
   message: string;
   at: string;
+  /** Where they said it, when not in Realytica's own chat (`ChatSaid.via`). */
+  via?: 'whatsapp';
 }
 
 let held: ChatInHand | undefined;
@@ -140,6 +142,7 @@ export function saidInChat(message: ChatInHand | undefined, part?: string, opts:
     turnId: message.tag.turnId,
     ...(message.tag.sessionId ? { sessionId: message.tag.sessionId } : {}),
     at: message.at,
+    ...(message.via ? { via: message.via } : {}),
   };
 }
 

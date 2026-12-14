@@ -1626,7 +1626,7 @@ export function applyProjectChat(project: DdProject, question: string, options: 
   const sessionId = options.chat?.sessionId;
   const tag: ChatTag = { turnId, ...(sessionId ? { sessionId } : {}) };
   const by = options.chat?.actor ?? options.actor ?? 'operator';
-  const result = withChatInHand({ tag, by, message: question.trim(), at: nowIso() }, () => answerProjectChat(project, question, { ...options, turnId }));
+  const result = withChatInHand({ tag, by, message: question.trim(), at: nowIso(), ...(options.chat?.via ? { via: options.chat.via } : {}) }, () => answerProjectChat(project, question, { ...options, turnId }));
   const here: ChatPlace = options.place ?? chatPlaceFrom(undefined, options.viewContext) ?? {};
   const suggested = turnSuggested(project, tag, here, { outside: options.outside });
   if (suggested.length) result.assistantTurn.suggested = suggested;

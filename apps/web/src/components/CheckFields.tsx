@@ -1358,7 +1358,7 @@ function sourceSaid(source: FieldSource | undefined): string {
   if (source.kind === 'field') return `from ${source.label}`;
   if (source.kind === 'default') return `usual value${source.label ? `, ${source.label}` : ''}`;
   // A person's own words in the chat: who said them and the day, with the words themselves under it.
-  if (source.kind === 'chat') return `said in chat by ${person(source.label)}${source.asOf ? `, ${daySaid(source.asOf)}` : ''}`;
+  if (source.kind === 'chat') return `said ${source.via === 'whatsapp' ? 'on WhatsApp' : 'in chat'} by ${person(source.label)}${source.asOf ? `, ${daySaid(source.asOf)}` : ''}`;
   return source.label ? `typed by ${person(source.label)}` : '';
 }
 

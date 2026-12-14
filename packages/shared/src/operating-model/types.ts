@@ -698,7 +698,16 @@ export type FieldOrigin =
    * with the message's turn and the chat it was said in. It waits as any
    * offered value waits, and stands only once somebody who decides accepts it.
    */
-  | { kind: 'chat'; by: string; quote: string; turnId: string; sessionId?: string; at: string };
+  | {
+      kind: 'chat';
+      by: string;
+      quote: string;
+      turnId: string;
+      sessionId?: string;
+      at: string;
+      /** Where it was said, when not in Realytica's own chat: `whatsapp` is a message to Field Companion. */
+      via?: 'whatsapp';
+    };
 
 /** A value or a card's source where it is a person's own words in the chat. */
 export type ChatSaid = Extract<FieldOrigin, { kind: 'chat' }>;

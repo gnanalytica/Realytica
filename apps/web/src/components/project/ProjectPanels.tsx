@@ -83,7 +83,7 @@ function Avatar({ name, className }: { name: string; className?: string }) {
 /** Where a suggestion for a fact came from: the person's words in the chat, the paper it was read off, or the day it was raised. */
 function factSource(project: DdProject, waiting: FactWaiting): string {
   const { card } = waiting;
-  if (card.said) return `said in chat by ${person(card.said.by)}, ${daySaid(card.said.at)}`;
+  if (card.said) return `said ${card.said.via === 'whatsapp' ? 'on WhatsApp' : 'in chat'} by ${person(card.said.by)}, ${daySaid(card.said.at)}`;
   const paper = (card.citedEvidenceIds ?? []).map((id) => project.evidence.find((row) => row.id === id)?.title).find(Boolean);
   return paper ? `from ${paper}` : `suggested ${daySaid(card.createdAt)}`;
 }
