@@ -227,6 +227,20 @@ async function syncDirty(tenantIds: string[]): Promise<void> {
 }
 
 /**
+ * Write the people of a move that was not made back as they were. Judged by
+ * the workspace document alone: a save refused on some other project still
+ * wrote it.
+ */
+async function putPeopleBack(reference: string, fromName: string): Promise<void> {
+  try {
+    await store.save();
+  } catch (err) {
+    if (err instanceof StoreConflict && err.unwritten?.workspace === false) return;
+    console.error(`[operator] the move of ${reference} failed and its grants may not have been put back in ${fromName}: ${(err as Error).message}`);
+  }
+}
+
+/**
  * Move a project to another firm.
  *
  * The project is the new firm's from the next request on: listed, opened and
@@ -322,6 +336,11 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
       await store.save();
     } catch (err) {
       undoPeople();
+      // Refused on the workspace document itself: the people were not written, and putting them back here is enough.
+      // Refused on anything else (another project, or storage failing on one), the workspace was written, people and
+      // all, under the new firm while the project is still the old firm's: they are written back.
+      const peopleWritten = !(err instanceof StoreConflict && err.unwritten?.workspace === true);
+      if (peopleWritten) await putPeopleBack(project.reference, fromName);
       if (err instanceof StoreConflict) {
         res.status(409).json({ error: err.message });
         return;
@@ -330,6 +349,7 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
     }
   }
 
+  const tenantWas = project.tenantId;
   project.tenantId = to.id;
   recordAuditEvent(project, {
     actor: me.email,
@@ -344,6 +364,7 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
     at: now,
   });
   const line = project.audit.at(-1)!.id;
+  const movedAt = project.updatedAt;
   try {
     await store.save();
   } catch (err) {
@@ -351,12 +372,19 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
     const stored = await store.storedProject(project.id).catch(() => undefined);
     const landed = stored?.tenantId === to.id && stored.audit.some((held) => held.id === line);
     if (!landed) {
-      // Not written: the held copy is put back to the stored one (every other line of its trail kept), and so are the people.
-      await store.revert(project.id).catch(() => undefined);
-      undoPeople();
-      if (grants.length) {
-        await store.save().catch((undo: Error) => console.error(`[operator] the move of ${project.reference} failed and its grants could not be put back in ${fromName}: ${undo.message}`));
+      // Not written: the held copy is put back to the stored one (every other line of its trail kept), and so are the
+      // people. Where another request has changed the project since, the stored copy would drop that change: the move
+      // alone is taken off it instead, its firm and its line, so no later save writes it under the new firm.
+      const reverted = await store.revert(project.id, movedAt).catch(() => false);
+      if (!reverted) {
+        if (project.tenantId === to.id) {
+          if (tenantWas === undefined) delete project.tenantId;
+          else project.tenantId = tenantWas;
+        }
+        project.audit = project.audit.filter((held) => held.id !== line);
       }
+      undoPeople();
+      if (grants.length) await putPeopleBack(project.reference, fromName);
       if (err instanceof StoreConflict) {
         res.status(409).json({ error: err.message });
         return;

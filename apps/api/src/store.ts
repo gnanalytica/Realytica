@@ -1340,12 +1340,20 @@ export class Store {
    * change behind the back of a caller who was told it failed. Whatever the
    * failed write did land is in the stored copy. Throws when storage cannot
    * be read.
+   *
+   * Only while the held copy is still the one the caller made (`ifAt`, the
+   * `updatedAt` it set): once another request on this instance has changed
+   * it too, putting it back would drop that request's change unseen, and
+   * nothing is done. Says whether the stored copy was taken.
    */
-  async revert(id: string): Promise<void> {
+  async revert(id: string, ifAt: string): Promise<boolean> {
     const held = (this.data.projects ?? []).find((project) => project.id === id);
-    if (!held || this.persistedAt.get(id) === held.updatedAt) return;
+    if (!held || held.updatedAt !== ifAt || this.persistedAt.get(id) === held.updatedAt) return false;
     const stored = await this.readShard(id, true);
-    if (stored) this.takeStored(held, stored);
+    // Moved on while storage was read: another request's change is on it now.
+    if (!stored || held.updatedAt !== ifAt) return false;
+    this.takeStored(held, stored);
+    return true;
   }
 
   /** The stored copy, taken as the held one in place of a change that could not be written. */

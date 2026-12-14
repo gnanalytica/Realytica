@@ -374,6 +374,77 @@ describe('moving a project to another firm', () => {
     assert.deepEqual(lines(), trail, 'the move’s own line is gone, and no other');
   });
 
+  it('a move whose project write fails, while another request changed the project, takes the move off and keeps that change (RLDI-2)', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const held = () => store.data.projects!.find((p) => p.id === lake)!;
+    const trail = held().audit.map((line) => line.id);
+    const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+    storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+      if (args[0] === lake && args[1] === 'project.json') {
+        // Another request on this instance changes the project while the move's write is out.
+        held().description = 'Changed by somebody else meanwhile';
+        held().updatedAt = new Date(Date.now() + 1000).toISOString();
+        throw new Error('storage is down');
+      }
+      return realPut(...args);
+    };
+    let moved: { status: number; body: any };
+    try {
+      moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+    } finally {
+      storageAdapter.putDocumentIf = realPut;
+    }
+    assert.equal(moved.status, 500);
+    assert.equal(held().description, 'Changed by somebody else meanwhile', 'the other change is kept');
+    assert.equal(held().tenantId, sukruti, 'the move is taken off');
+    assert.deepEqual(held().audit.map((line) => line.id), trail);
+    await store.save();
+    const stored = JSON.parse((await storageAdapter.getDocument(lake, 'project.json'))!.toString('utf-8')) as { tenantId?: string; description?: string };
+    assert.equal(stored.tenantId, sukruti, 'a later save does not write the move');
+    assert.equal(stored.description, 'Changed by somebody else meanwhile');
+    assert.equal((await storageAdapter.readStore())!.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti);
+  });
+
+  for (const [what, fail] of [
+    ['is refused on another project', async () => new (await import('../apps/api/src/storage/types')).StorageConflict('Another project, moved elsewhere')],
+    ['meets storage failing on another project', async () => new Error('storage is down')],
+  ] as const) {
+    it(`a move whose people save ${what} writes its people back, so its collaborators are not shut out (RLDI-2)`, async () => {
+      const { store } = await import('../apps/api/src/store');
+      const { storageAdapter } = await import('../apps/api/src/storage');
+      // Another project changed on this instance and not written yet: the move's first save writes it too.
+      const other = store.data.projects!.find((p) => p.id === hill)!;
+      other.description = `Changed here as a move ${what}`;
+      other.updatedAt = new Date().toISOString();
+      const error = await fail();
+      let fired = 0;
+      const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+      storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+        if (args[0] === hill && args[1] === 'project.json') {
+          fired += 1;
+          throw error;
+        }
+        return realPut(...args);
+      };
+      let moved: { status: number; body: any };
+      try {
+        moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+      } finally {
+        storageAdapter.putDocumentIf = realPut;
+      }
+      assert.ok(fired > 0, 'the other project was being written');
+      assert.ok(moved.status === 409 || moved.status === 500, JSON.stringify(moved.body));
+      const core = (await storageAdapter.readStore())!;
+      assert.equal(core.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti, 'the grant is the firm the project is in, in storage');
+      assert.equal(store.data.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti);
+      const stored = JSON.parse((await storageAdapter.getDocument(lake, 'project.json'))!.toString('utf-8')) as { tenantId?: string };
+      assert.equal(stored.tenantId, sukruti);
+      // Whatever is left of the other project's change is written now.
+      await store.save();
+    });
+  }
+
   it('takes what the project taught memory with it: recalled by the firm it is now in, not by the one it left (RLDI-1)', async () => {
     const { memoryStore, memoryReadableBy } = await import('../apps/api/src/memory');
     const now = new Date().toISOString();

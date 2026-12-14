@@ -408,6 +408,8 @@ fcRouter.post(
       let answer: unknown;
       let photo: FcPhoto | undefined;
       let filed: ReturnType<typeof actSay>['suggested'] = [];
+      /** The `updatedAt` this act put on the project: what a failed write puts back, only while it is still this act's. */
+      let actAt: string | undefined;
       try {
         if (body.op === 'photo') {
           const made = await actPhoto(actSeat, body);
@@ -418,7 +420,7 @@ fcRouter.post(
           else if (body.op === 'say') ({ answer, suggested: filed } = actSay(actSeat, body.text));
           else if (body.op === 'decide') answer = actDecide(actSeat, body.decisions);
           else ({ answer, suggested: filed } = actRegister(actSeat, body, claimed.photos));
-          seat.project.updatedAt = new Date().toISOString();
+          actAt = seat.project.updatedAt = new Date().toISOString();
           await saveOwn(body.projectId);
           // Written: from here the request is not given back, so a retry while its answer is not kept does not do it twice.
           claim = undefined;
@@ -431,8 +433,10 @@ fcRouter.post(
         }
         if (!(err instanceof ActRefused)) {
           // Not written, for another reason: the change is dropped here too, so no later save writes it behind a 500.
-          // Whatever of it did land carries the request's mark, and the same request finds it.
-          if (body.op !== 'photo') await store.revert(body.projectId).catch(() => undefined);
+          // Whatever of it did land carries the request's mark, and the same request finds it. Once another request
+          // has changed the project too, it is left, rather than drop that change: a later save may write this act
+          // then, with its mark, and the same request sent again finds it done.
+          if (body.op !== 'photo' && actAt) await store.revert(body.projectId, actAt).catch(() => false);
           throw err;
         }
         status = err.status;

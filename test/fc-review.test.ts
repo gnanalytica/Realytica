@@ -464,6 +464,32 @@ describe('A-1: an act whose write failed for another reason', () => {
   });
 });
 
+describe('A-1: an act whose write failed while another request changed the project', () => {
+  it('leaves that request’s change as it is', async () => {
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+    storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+      if (args[0] === lake.id && args[1] === 'project.json') {
+        const held = await project(lake.id);
+        held.description = 'Changed on the web while the act was being written';
+        held.updatedAt = new Date(Date.now() + 1000).toISOString();
+        throw new Error('storage is down');
+      }
+      return realPut(...args);
+    };
+    let failed: { status: number; body: any };
+    try {
+      failed = await fc('act', { ref: asha, phone: ASHA, requestId: 'say-beside', op: 'say', projectId: lake.id, text: 'Add a finding: a crack in the plinth beam' });
+    } finally {
+      storageAdapter.putDocumentIf = realPut;
+    }
+    assert.equal(failed.status, 500);
+    assert.equal((await project(lake.id)).description, 'Changed on the web while the act was being written', 'not dropped for the act’s sake');
+    const { store } = await import('../apps/api/src/store');
+    await store.save();
+  });
+});
+
 describe('XR-2: unlinking while Field Companion does not answer', () => {
   it('ends the link here at once, and tells Field Companion again from the outbox, signed by the ended link, until it takes it', async () => {
     const { readFc } = await import('../apps/api/src/fc/documents');
