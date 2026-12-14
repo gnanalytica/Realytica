@@ -298,6 +298,29 @@ describe('sending a request outside the firm', () => {
     assert.equal((await requestNow(survey.id)).dispatches!.length, before);
   });
 
+  it('keeps the reference of a request that was sent when its record meets somebody else’s change, and records it once (RLDI-4)', async () => {
+    const { store, StoreConflict } = await import('../apps/api/src/store');
+    const { referenceTarget } = await import('../apps/api/src/outside/config');
+    const real = store.save.bind(store);
+    store.save = async () => {
+      store.save = real;
+      throw new StoreConflict();
+    };
+    const mailed = emailsSent.length;
+    const before = (await requestNow(survey.id)).dispatches!.length;
+    let answer: { status: number; body: any };
+    try {
+      answer = await call('POST', `${at(survey)}/send`, { token: owner(), body: { channel: 'email', to: 'surveyor@measure.example' } });
+    } finally {
+      store.save = real;
+    }
+    assert.equal(answer.status, 201, JSON.stringify(answer.body));
+    assert.equal(emailsSent.length, mailed + 1, 'sent once');
+    const dispatches = (await requestNow(survey.id)).dispatches!;
+    assert.equal(dispatches.length, before + 1, 'recorded once');
+    assert.ok(await referenceTarget(dispatches.at(-1)!.reference), 'the reply can still be placed');
+  });
+
   it('does nothing, and says what is missing, where a channel is not set up', async () => {
     const kept = process.env.REALYTICA_INBOUND_EMAIL_DOMAIN;
     delete process.env.REALYTICA_INBOUND_EMAIL_DOMAIN;

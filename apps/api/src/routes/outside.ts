@@ -40,6 +40,7 @@ import {
   addressOf,
   confirmReply,
   departmentRole,
+  dispatchByReference,
   nameOf,
   reachesEveryProject,
   recordDispatch,
@@ -55,7 +56,7 @@ import { workspaceOnly } from '../auth/project-guard';
 import { forgetReference, mintReference, outsideStatus, referencesIn, rememberReference, replyAddress } from '../outside/config';
 import { discardTrayItem, fileTrayItem, readTray, takeIn, trayPaper, type InboundMessage, type InboundOutcome } from '../outside/inbound';
 import { ProviderRefused, receivedAttachments, receivedEmail, resendWebhookHolds, sendRequestEmail } from '../outside/providers';
-import { store } from '../store';
+import { StoreConflict, store } from '../store';
 import { documentDisposition, resolveServedType } from './document-file';
 
 /* ==================================================================== */
@@ -149,16 +150,14 @@ outsideRouter.post('/projects/:projectId/requests/:requestId/send', async (req, 
   }
   const me = principalOf(req);
   const tenantId = project.tenantId ?? me.tenantId;
+  let providerId: string | undefined;
   try {
     // Kept before anything is sent: a reply can come back before this request has finished.
     await rememberReference(reference, { tenantId, projectId: project.id, requestId: request.id });
     const firm = store.data.tenants?.find((held) => held.id === tenantId)?.name;
-    const providerId = await sendRequestEmail({ to, replyTo: replyAddress(reference)!, ...requestEmail(project, request, reference, firm) });
-    const at = new Date();
-    recordDispatch(project, request.id, { channel, to, at: at.toISOString(), by: actorOf(me), reference, expiresAt: new Date(at.getTime() + OUTSIDE_LIMITS.referenceDays * 86_400_000).toISOString(), ...(providerId ? { providerId } : {}) });
-    await store.save();
-    res.status(201).json({ project });
+    providerId = await sendRequestEmail({ to, replyTo: replyAddress(reference)!, ...requestEmail(project, request, reference, firm) });
   } catch (err) {
+    // Not sent: nothing can come back to the reference.
     await forgetReference(reference).catch(() => undefined);
     if (err instanceof ProviderRefused || (err as Error).name === 'AbortError' || err instanceof TypeError) {
       console.warn(`[outside] sending a request by email failed: ${(err as Error).message}`);
@@ -166,8 +165,39 @@ outsideRouter.post('/projects/:projectId/requests/:requestId/send', async (req, 
       return;
     }
     res.status(400).json({ error: err instanceof Error ? err.message : 'Could not send that request' });
+    return;
+  }
+
+  // Sent. From here the reference is kept whatever happens, so the party's reply is placed; and the send is recorded on
+  // the project as it stands now, tried again over somebody else's change at the same moment.
+  const at = new Date();
+  const dispatch = { channel, to, at: at.toISOString(), by: actorOf(me), reference, expiresAt: new Date(at.getTime() + OUTSIDE_LIMITS.referenceDays * 86_400_000).toISOString(), ...(providerId ? { providerId } : {}) };
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      if (!dispatchByReference(project, reference)) recordDispatch(project, request.id, dispatch);
+      await store.save();
+      res.status(201).json({ project });
+      return;
+    } catch (err) {
+      // Refused on another project or the workspace: this one was written.
+      if (err instanceof StoreConflict && err.wrote(project.id)) {
+        res.status(201).json({ project });
+        return;
+      }
+      if (err instanceof StoreConflict && attempt < SEND_RECORD_ATTEMPTS - 1) {
+        // The held copy is the stored one now; the dispatch is put on it again.
+        await store.pullFresh(project.id).catch(() => undefined);
+        continue;
+      }
+      console.warn(`[outside] request ${request.id} was sent by email and could not be recorded: ${(err as Error).message}`);
+      res.status(409).json({ error: 'It was sent, but the project was being changed at the same moment and the send is not recorded on it yet. Do not send it again: the reply will still be placed. Reload to see it.' });
+      return;
+    }
   }
 });
+
+/** How many times a sent request is recorded on its project, over somebody else's change at the same moment. */
+const SEND_RECORD_ATTEMPTS = 3;
 
 function decideReply(decide: typeof confirmReply) {
   return async (req: Request, res: Response): Promise<void> => {
