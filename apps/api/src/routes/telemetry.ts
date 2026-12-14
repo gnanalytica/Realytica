@@ -1,4 +1,4 @@
-import { soleFirm } from '@realytica/shared';
+import { firstFirm } from '@realytica/shared';
 import { Router } from 'express';
 import type { AgentKind, LlmCallOutcome, ProviderId } from '@realytica/shared';
 import { summariseTelemetry } from '@realytica/agents';
@@ -20,14 +20,14 @@ export const telemetryRouter = Router();
  *
  * Always their own workspace, and never a parameter — a filter the caller can
  * widen is not a boundary. Records with no workspace on them (a warm-up probe,
- * a script, anything recorded before the field existed) belong to the only
- * workspace on a deployment that has one, which is the same rule `accessTo` already
- * applies to a project written before tenancy: on a single-workspace install
- * they are plainly theirs, and on a shared one they are plainly not everyone's.
+ * a script, anything recorded before the field existed) belong to the first
+ * workspace on the deployment (`firstFirm`), the one there was when they were
+ * written: on a single-workspace install they are plainly theirs, and on a
+ * shared one they are plainly not everyone's.
  */
 function readableBy(tenantId: string): (string | null)[] {
-  const sole = soleFirm(store.data.tenants);
-  return tenantId === sole ? [tenantId, null] : [tenantId];
+  const first = firstFirm(store.data.tenants);
+  return tenantId === first ? [tenantId, null] : [tenantId];
 }
 
 /** Default window. Long enough to cover a working session, short enough that the summary is about now. */

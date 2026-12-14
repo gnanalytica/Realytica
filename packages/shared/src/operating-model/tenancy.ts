@@ -228,6 +228,18 @@ export function soleFirm(tenants: readonly Tenant[] | undefined): string | undef
   return tenants?.length === 1 ? tenants[0]!.id : undefined;
 }
 
+/**
+ * The first firm on the deployment, the one there was while nothing carried
+ * a firm. A record that names none and cannot be given one (a model call or
+ * a remembered fact from before the field existed, a warm-up probe) is
+ * read as that firm's. Firms are only ever added after it, so it stays the
+ * first. Not for a project: a project is given its firm before a second
+ * exists (`soleFirm`).
+ */
+export function firstFirm(tenants: readonly Tenant[] | undefined): string | undefined {
+  return tenants?.[0]?.id;
+}
+
 /** The firm a project belongs to: its own, or the deployment's only one; see `soleFirm`. */
 export function firmOf(project: { tenantId?: string }, tenants: readonly Tenant[] | undefined): string | undefined {
   return project.tenantId ?? soleFirm(tenants);
