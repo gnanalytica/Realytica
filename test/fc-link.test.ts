@@ -49,6 +49,8 @@ const sent: Array<{ path: string; raw: string; headers: Record<string, string> }
 /** Answers the stub gives to one event, by its id, in turn; 200 once they run out. */
 const eventAnswers = new Map<string, number[]>();
 let links = 0;
+/** Emails the stub mail service was sent. */
+const mails: Array<{ to: string[]; subject: string; text: string }> = [];
 
 async function call(method: string, route: string, opts: { token?: string; body?: unknown } = {}): Promise<{ status: number; body: any }> {
   const res = await realFetch(`${base}${route}`, {
@@ -136,6 +138,10 @@ before(async () => {
         return new Response(JSON.stringify({ linkId: `lnk-test-${links}`, orgName: 'Kadamba Builders on Field Companion', secret: SECRET }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (route === 'event') return new Response('{}', { status: eventAnswers.get(JSON.parse(String(init?.body)).eventId)?.shift() ?? 200 });
+      return new Response('{}', { status: 200 });
+    }
+    if (url === 'https://api.resend.com/emails') {
+      mails.push(JSON.parse(String(init?.body)) as { to: string[]; subject: string; text: string });
       return new Response('{}', { status: 200 });
     }
     throw new Error(`this test has no network: ${url}`);
@@ -282,6 +288,17 @@ describe('a call from Field Companion', () => {
     assert.equal(res.status, 401);
     assert.deepEqual(await fc('nothing_here', { ref: dev, phone: DEV_PHONE }, { unsigned: true }), { status: 401, body: { error: 'unauthorized' } });
     assert.deepEqual(await fc('nothing_here', { ref: dev, phone: DEV_PHONE }), { status: 404, body: { error: 'not_found' } });
+  });
+
+  it('is 503 when the credential key that opens the link is not set', async () => {
+    const key = process.env.REALYTICA_CREDENTIAL_KEY;
+    delete process.env.REALYTICA_CREDENTIAL_KEY;
+    try {
+      assert.equal((await fc('identify', { phone: DEV_PHONE })).status, 503);
+    } finally {
+      process.env.REALYTICA_CREDENTIAL_KEY = key;
+    }
+    assert.equal((await fc('identify', { phone: DEV_PHONE })).status, 200);
   });
 
   it('is 503 when the links cannot be read', async () => {
@@ -515,6 +532,24 @@ describe('the same request on two instances', () => {
     assert.equal(await cards(), before + 1);
   });
 
+  it('met by somebody else’s change at the same moment is 409, keeps nothing, and may be sent again', async () => {
+    const { store, StoreConflict } = await import('../apps/api/src/store');
+    const { readFc } = await import('../apps/api/src/fc/documents');
+    const real = store.save;
+    store.save = async () => {
+      store.save = real;
+      throw new StoreConflict();
+    };
+    const body = { ref: dev, phone: DEV_PHONE, requestId: 'reg-conflict', op: 'register', projectId: lake.id, kind: 'action', title: 'Call the crane supplier' };
+    try {
+      assert.equal((await fc('act', body)).status, 409);
+    } finally {
+      store.save = real;
+    }
+    assert.equal((await readFc('fc-acts')).acts.some((act) => act.key.endsWith('/reg-conflict')), false, 'no answer and no claim kept');
+    fieldCompanionTakes(await fc('act', body));
+  });
+
   it('given back when nothing was kept, so the same request may be sent again', async () => {
     const { readFc } = await import('../apps/api/src/fc/documents');
     // A project not theirs: 404, nothing kept, and no claim left behind.
@@ -638,5 +673,28 @@ describe('a notice Field Companion answers 401', () => {
     assert.equal(shown.body.link.linked, false);
     assert.equal(shown.body.link.ended.by, 'field-companion');
     assert.equal((await fc('identify', { phone: DEV_PHONE })).status, 401);
+  });
+});
+
+describe('a phone changed by somebody else', () => {
+  it('is mailed to the person it belongs to, and not when they change their own', async () => {
+    process.env.REALYTICA_RESEND_API_KEY = 'test-resend-key';
+    const told = () => mails.filter((mail) => mail.subject === 'Your phone on Realytica was changed');
+    try {
+      const changed = await call('PATCH', `/api/members/${encodeURIComponent('sita@builders.example')}`, { token: owner(), body: { phone: '+919800000005' } });
+      assert.equal(changed.status, 200, JSON.stringify(changed.body));
+      await settle();
+      assert.equal(told().length, 1);
+      assert.deepEqual(told()[0]!.to, ['sita@builders.example']);
+      assert.match(told()[0]!.text, /dev@builders\.example changed the phone/);
+      assert.match(told()[0]!.text, /…0005/);
+      assert.doesNotMatch(told()[0]!.text, /\+919800000005/, 'the number itself is not mailed');
+      // The owner changing their own phone is logged, and nobody is mailed.
+      assert.equal((await call('PATCH', `/api/members/${encodeURIComponent('dev@builders.example')}`, { token: owner(), body: { phone: '+919800000006' } })).status, 200);
+      await settle();
+      assert.equal(told().length, 1);
+    } finally {
+      delete process.env.REALYTICA_RESEND_API_KEY;
+    }
   });
 });
