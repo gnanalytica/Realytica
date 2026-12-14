@@ -1,0 +1,153 @@
+/**
+ * The store after the review of 14 December: what two instances writing at
+ * once may and may not lose. Two `Store` objects over one data directory
+ * stand in for two instances, as in `store-conditional.test.ts`. The firm,
+ * people and projects are invented.
+ */
+
+import assert from 'node:assert/strict';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { before, describe, it } from 'node:test';
+import { seedDemoProject, type DdProject, type Membership } from '@realytica/shared';
+
+type StoreModule = typeof import('../apps/api/src/store');
+let Store: StoreModule['Store'];
+let StoreConflict: StoreModule['StoreConflict'];
+let storageAdapter: typeof import('../apps/api/src/storage').storageAdapter;
+let StorageConflict: typeof import('../apps/api/src/storage/types').StorageConflict;
+let merge: typeof import('../apps/api/src/storage/merge');
+
+before(async () => {
+  process.env.REALYTICA_DATA_DIR = await mkdtemp(path.join(tmpdir(), 'realytica-store-review-'));
+  ({ Store, StoreConflict } = await import('../apps/api/src/store'));
+  ({ storageAdapter } = await import('../apps/api/src/storage'));
+  ({ StorageConflict } = await import('../apps/api/src/storage/types'));
+  merge = await import('../apps/api/src/storage/merge');
+});
+
+type AStore = InstanceType<StoreModule['Store']>;
+
+async function twoInstances(seed: (store: AStore) => void): Promise<[AStore, AStore]> {
+  const first = new Store();
+  await first.init();
+  seed(first);
+  await first.save();
+  const a = new Store();
+  const b = new Store();
+  await a.init();
+  await b.init();
+  return [a, b];
+}
+
+let tick = Date.parse('2026-12-14T09:00:00.000Z');
+function touch(project: DdProject): void {
+  tick += 1000;
+  project.updatedAt = new Date(tick).toISOString();
+}
+
+const member = (email: string, role: Membership['role'] = 'staff', extra: Partial<Membership> = {}): Membership => ({
+  id: `mem_${email.split('@')[0]}`,
+  tenantId: 'tnt_review',
+  email,
+  role,
+  createdAt: '2026-12-01T09:00:00.000Z',
+  ...extra,
+});
+
+async function stored(): Promise<AStore> {
+  const fresh = new Store();
+  await fresh.init();
+  return fresh;
+}
+
+describe('RLDI-6: members, when two instances change the list at once', () => {
+  it('a member removed on one instance stays removed when the other stamps when they were last seen', async () => {
+    const [a, b] = await twoInstances((s) => {
+      s.data.tenants = [{ id: 'tnt_review', name: 'Review firm', createdAt: '2026-12-01T09:00:00.000Z' }];
+      s.data.memberships = [member('owner@firm.example', 'owner'), member('gone@site.example', 'collaborator')];
+    });
+    a.data.memberships = a.data.memberships!.filter((m) => m.email !== 'gone@site.example');
+    await a.save();
+
+    // B served them a moment before the removal reached it, and invites somebody new.
+    b.data.memberships!.find((m) => m.email === 'gone@site.example')!.lastSeenAt = '2026-12-14T10:00:00.000Z';
+    b.data.memberships!.push(member('new@firm.example'));
+    await b.save();
+
+    const emails = (await stored()).data.memberships!.map((m) => m.email).sort();
+    assert.deepEqual(emails, ['new@firm.example', 'owner@firm.example']);
+  });
+
+  it('a stamp on both sides is the later one, and is no conflict', async () => {
+    const [a, b] = await twoInstances((s) => {
+      s.data.tenants = [{ id: 'tnt_review', name: 'Review firm', createdAt: '2026-12-01T09:00:00.000Z' }];
+      s.data.memberships = [member('owner@firm.example', 'owner'), member('staff@firm.example')];
+    });
+    a.data.memberships!.find((m) => m.email === 'staff@firm.example')!.lastSeenAt = '2026-12-14T11:00:00.000Z';
+    a.data.memberships!.push(member('from-a@firm.example'));
+    await a.save();
+    b.data.memberships!.find((m) => m.email === 'staff@firm.example')!.lastSeenAt = '2026-12-14T10:00:00.000Z';
+    b.data.memberships!.push(member('from-b@firm.example'));
+    await b.save();
+
+    const held = (await stored()).data.memberships!;
+    assert.deepEqual(held.map((m) => m.email).sort(), ['from-a@firm.example', 'from-b@firm.example', 'owner@firm.example', 'staff@firm.example']);
+    assert.equal(held.find((m) => m.email === 'staff@firm.example')!.lastSeenAt, '2026-12-14T11:00:00.000Z');
+  });
+
+  it('where both changed one member, this instance’s copy of that member stands and every other change is kept', async () => {
+    const [a, b] = await twoInstances((s) => {
+      s.data.tenants = [{ id: 'tnt_review', name: 'Review firm', createdAt: '2026-12-01T09:00:00.000Z' }];
+      s.data.memberships = [member('owner@firm.example', 'owner'), member('staff@firm.example'), member('leaving@firm.example')];
+    });
+    a.data.memberships!.find((m) => m.email === 'staff@firm.example')!.role = 'viewer';
+    a.data.memberships = a.data.memberships!.filter((m) => m.email !== 'leaving@firm.example');
+    a.data.memberships.push(member('invited-on-a@firm.example'));
+    await a.save();
+    b.data.memberships!.find((m) => m.email === 'staff@firm.example')!.role = 'manager';
+    await b.save();
+
+    const held = (await stored()).data.memberships!;
+    assert.deepEqual(held.map((m) => m.email).sort(), ['invited-on-a@firm.example', 'owner@firm.example', 'staff@firm.example']);
+    assert.equal(held.find((m) => m.email === 'staff@firm.example')!.role, 'manager');
+  });
+});
+
+describe('RLDI-5: a notice taken by two saves at once', () => {
+  it('is merged, keeping the earlier stamp, and the real edit beside it is written', () => {
+    const notice = (batchedAt?: string) => ({ id: 'ntc_1', to: 'a@firm.example', ...(batchedAt ? { batchedAt } : {}) });
+    const derived = new Map<string, import('../apps/api/src/storage/merge').DerivedRule>([['tell.notices[].batchedAt', 'earlier']]);
+    const result = merge.mergeThreeWay(
+      { name: 'n', tell: { notices: [notice()] } },
+      { name: 'mine', tell: { notices: [notice('2026-12-14T10:00:05.000Z')] } },
+      { name: 'n', tell: { notices: [notice('2026-12-14T10:00:01.000Z')] } },
+      derived,
+    );
+    assert.deepEqual(result, { ok: true, value: { name: 'mine', tell: { notices: [notice('2026-12-14T10:00:01.000Z')] } } });
+    // Changed for real on both sides, it is still a conflict.
+    const real = merge.mergeThreeWay({ list: [{ id: 'a', v: 1, batchedAt: 'x' }] }, { list: [{ id: 'a', v: 2 }] }, { list: [{ id: 'a', v: 3 }] }, new Map([['list[].batchedAt', 'earlier' as const]]));
+    assert.equal(real.ok, false);
+  });
+
+  it('two instances that both took it write without a 409', async () => {
+    const [a, b] = await twoInstances((s) => {
+      const project = seedDemoProject();
+      project.tell = { notices: [{ id: 'ntc_due', to: 'a@firm.example' } as never] };
+      s.data.projects = [project];
+    });
+    const onA = a.data.projects![0]!;
+    const onB = b.data.projects![0]!;
+    (onA.tell!.notices![0] as { batchedAt?: string }).batchedAt = '2026-12-14T10:00:01.000Z';
+    touch(onA);
+    await a.save();
+    (onB.tell!.notices![0] as { batchedAt?: string }).batchedAt = '2026-12-14T10:00:02.000Z';
+    onB.description = 'Edited on B';
+    touch(onB);
+    await b.save();
+    const held = (await stored()).data.projects![0]!;
+    assert.equal(held.description, 'Edited on B');
+    assert.equal((held.tell!.notices![0] as { batchedAt?: string }).batchedAt, '2026-12-14T10:00:01.000Z');
+  });
+});

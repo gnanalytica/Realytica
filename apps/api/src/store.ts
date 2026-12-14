@@ -14,7 +14,7 @@ import { deriveHealth, evaluateRevisits, isE164, migrateWorkspaceRole, normalise
 import type { PromptStoreData } from '@realytica/agents';
 import { storageAdapter } from './storage';
 import { StorageConflict } from './storage/types';
-import { mergeThreeWay } from './storage/merge';
+import { mergeEntriesLeniently, mergeThreeWay, type DerivedRule } from './storage/merge';
 import type { DeviceRecord, PairCode } from './devices';
 import type { GraphSettlement, GraphSyncRun, OwedGraph } from './graph/sync';
 import type { MemoryLooks } from './graph/mem/sync';
@@ -296,9 +296,26 @@ const WRITE_ATTEMPTS = 4;
  * writers both moved one, the merged copy works it out again, so neither
  * side's value is a conflict. `tell.through` is the last trail line read for
  * telling people: each side read its own lines, its own are added after
- * theirs, so its own marker is the one that holds for the merged trail.
+ * theirs, so its own marker is the one that holds for the merged trail. A
+ * notice's `batchedAt` is when a save took it to leave the app: two saves
+ * that both took it as it fell due each stamp their own time, and the
+ * earlier is when it was first taken.
  */
-const DERIVED_FIELDS: ReadonlySet<string> = new Set(['updatedAt', 'health', 'alerts', 'tell.through']);
+const DERIVED_FIELDS: ReadonlyMap<string, DerivedRule> = new Map<string, DerivedRule>([
+  ['updatedAt', 'mine'],
+  ['health', 'mine'],
+  ['alerts', 'mine'],
+  ['tell.through', 'mine'],
+  ['tell.notices[].batchedAt', 'earlier'],
+]);
+
+/**
+ * Workspace fields worked out as people come and go: when a member was last
+ * seen is stamped by whichever instance served them that day, and the later
+ * stamp is the one that holds. Never a conflict, so a stamp never brings back
+ * a member another instance removed, or loses one it invited.
+ */
+const CORE_DERIVED: ReadonlyMap<string, DerivedRule> = new Map<string, DerivedRule>([['memberships[].lastSeenAt', 'later']]);
 
 /** A time strictly after both, so every instance holding either copy sees the merged one as new. */
 function laterThan(a: string, b: string): string {
@@ -1317,16 +1334,20 @@ export class Store {
    * A workspace field this instance changed, put on what storage holds now:
    * its change since it last read the field, merged with another
    * instance's, entry by entry where it is a list of entries with ids.
-   * Where the two cannot be merged, this instance's stands, as every write
-   * of the field did before.
+   * Where both changed the same entry, this instance's copy of that entry
+   * stands and the rest of the list is merged; a field that is no such list
+   * is this instance's, as every write of the field was before.
    */
   private mergeCoreField(key: string, mine: unknown, theirs: unknown): unknown {
     const base = this.coreBaseline.get(key);
     if (base === undefined || JSON.stringify(theirs ?? null) === base) return mine;
-    const merged = mergeThreeWay({ [key]: JSON.parse(base) as unknown }, { [key]: mine }, { [key]: theirs });
+    const before = JSON.parse(base) as unknown;
+    const merged = mergeThreeWay({ [key]: before }, { [key]: mine }, { [key]: theirs }, CORE_DERIVED);
     if (merged.ok) return merged.value[key];
-    console.warn(`[store] the workspace's ${key} was changed here and by another instance at once; this instance's change stands`);
-    return mine;
+    // Entry by entry: this instance's copy stands for the entry both changed, and every other entry keeps what the other instance did to it.
+    const entries = mergeEntriesLeniently(before, mine, theirs, CORE_DERIVED, key);
+    console.warn(`[store] the workspace's ${key} was changed here and by another instance at once; this instance's change stands${entries ? ' for what both changed' : ''}`);
+    return entries ?? mine;
   }
 
   /**
