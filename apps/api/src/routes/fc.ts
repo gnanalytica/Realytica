@@ -20,19 +20,22 @@
 import { randomUUID } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import type { Principal } from '@realytica/shared';
+import { DEPARTMENT_KEYS, type Principal } from '@realytica/shared';
 import { withPrincipal } from '../auth/current';
 import { ensureFirmFields } from '../firm-fields';
 import { CredentialKeyMissing, CredentialUnreadable, open } from '../flows/secret-box';
 import { rateLimit } from '../http/hardening';
-import { ActRefused, actDecide, actPhoto, actRegister, actSay, actSiteLog, type ActSeat, type FcPhoto } from '../fc/act';
+import { ActRefused, FC_DOCUMENT_MOST, actAssign, actDecide, actDocument, actPhoto, actRegister, actSay, actSiteLog, editsIn, lineDepartment, planDocument, type ActSeat, type FcPhoto } from '../fc/act';
 import { FcStoreUnreadable, changeFc, readFc, type FcAct, type FcLink } from '../fc/documents';
-import { decidesOn, fcPrincipal, firmProjects, freshFirm, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
-import { askAnswer, costAnswer, identifiedAnswer, meAnswer, noCostReport, milestonesAnswer, papersOwedAnswer, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
+import { DOCX, FC_FILE_STATUS, JPEG, PDF, PNG, fetchFcFile, mediaOrigins, shownFileName } from '../fc/files';
+import { decidesOn, fcPrincipal, firmPeople, firmProjects, freshFirm, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
+import { ownerPeople, queueAnswer } from '../fc/queue';
+import { askAnswer, costAnswer, identifiedAnswer, meAnswer, noCostReport, milestonesAnswer, paperMatchAnswer, papersOwedAnswer, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
 import { FC_HEADER, verifyFc } from '../fc/sign';
 import { endLink, pushSync } from '../fc/sync';
 import { queueFiledWaiting } from '../fc/waiting';
 import { finishAfterReply } from '../runs/background';
+import { storageAdapter } from '../storage';
 import { StoreConflict, store } from '../store';
 
 export const fcRouter = Router();
@@ -237,6 +240,52 @@ fcRouter.post(
 fcRouter.post('/suggestions', read(onProject, (seat) => suggestionsAnswer(seat)));
 fcRouter.post('/ask', read(onProject.extend({ question: z.string().trim().min(1).max(1000) }), (seat, body, now) => askAnswer(seat, body.question, now)));
 
+const DEPARTMENT = z.enum(DEPARTMENT_KEYS as unknown as [string, ...string[]]).transform((value) => value as (typeof DEPARTMENT_KEYS)[number]);
+
+/** The lines owed a paper may be for, by its names (§9.5). Rules only, no model. */
+fcRouter.post(
+  '/paper_match',
+  asPerson(
+    onProject.extend({ fileName: z.string().trim().min(1).max(180), title: z.string().trim().max(200).optional(), department: DEPARTMENT.optional() }).strict(),
+    async (_req, res, called, body) => {
+      const seat = await seatOn(res, called, body.projectId);
+      if (!seat) return;
+      // A collaborator sends papers in reply to a request, never by `document`: they are offered no line to send one for.
+      if (!seat.complete) {
+        res.status(403).json({ error: 'not_allowed', detail: 'A collaborator sends papers in reply to a request.' });
+        return;
+      }
+      res.json(paperMatchAnswer(seat, body, called.now, (department) => editsIn(seat, department), lineDepartment));
+    },
+  ),
+);
+
+/**
+ * The dispatch board's list (§10 R1): one project's open findings, actions,
+ * risks and papers owed, or those of every project the person may open.
+ * `after` is taken and not used: the answer is one page, `more` counts the
+ * rest.
+ */
+fcRouter.post(
+  '/queue',
+  asPerson(asked.extend({ projectId: PROJECT_ID.optional(), after: z.string().max(200).optional() }).strict(), async (_req, res, called, body) => {
+    const seats: Array<FcSeat & { complete: boolean }> = [];
+    if (body.projectId) {
+      const seat = await seatOn(res, called, body.projectId);
+      if (!seat) return;
+      seats.push(seat);
+    } else {
+      await freshFirm(called.person.tenantId);
+      for (const id of projectIdsOf(called.person)) {
+        const project = (store.data.projects ?? []).find((held) => held.id === id);
+        const seat = project ? seatOf(called.person, project, called.now) : undefined;
+        if (project && seat) seats.push({ person: called.person, project, view: seat.view, complete: seat.complete, mayDecide: decidesOn(called.person, project, seat) });
+      }
+    }
+    res.json(queueAnswer(seats, ownerPeople(firmPeople(called.person.tenantId, called.now)), called.now));
+  }),
+);
+
 /* ==================================================================== */
 /* act                                                                   */
 /* ==================================================================== */
@@ -252,6 +301,20 @@ const SITE_LOG_WEATHER_MOST = 100;
 const SITE_LOG_MANPOWER_MOST = 100_000;
 const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const SEVERITY = z.enum(['low', 'medium', 'high', 'critical']);
+
+/** A file named by a signed address in Field Companion's storage (§9.1). Its size is checked against the op's limit when it is fetched. */
+const FILE_REF = z
+  .object({
+    fcMediaId: z.string().min(1).max(100),
+    url: z.string().min(1).max(2000),
+    expiresAt: z.string().min(1).max(40),
+    contentType: z.string().min(1).max(120),
+    sizeBytes: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    fileName: z.string().min(1).max(180),
+  })
+  .strict();
+const ROW_ID = z.string().min(1).max(120);
 
 const actSchema = z.discriminatedUnion('op', [
   asked.extend({
@@ -299,7 +362,34 @@ const actSchema = z.discriminatedUnion('op', [
     due: DAY.optional(),
     photoRefs: z.array(z.string().max(80)).max(20).optional(),
   }),
+  asked
+    .extend({
+      requestId: z.string().min(1).max(100),
+      op: z.literal('document'),
+      projectId: PROJECT_ID,
+      file: FILE_REF,
+      title: z.string().trim().max(200).optional(),
+      department: DEPARTMENT.optional(),
+      owedKey: z.string().min(3).max(400).optional(),
+      documentType: z.string().max(80).optional(),
+      caption: z.string().max(400).optional(),
+    })
+    .strict(),
+  asked
+    .extend({
+      requestId: z.string().min(1).max(100),
+      op: z.literal('assign'),
+      projectId: PROJECT_ID,
+      kind: z.enum(['action', 'finding', 'risk']),
+      rowId: ROW_ID,
+      ownerRef: REF,
+      expectOwnerRef: REF.nullable(),
+    })
+    .strict(),
 ]);
+
+/** What a paper sent from Field Companion may be (§9.2). */
+const DOCUMENT_TYPES_TAKEN = [PDF, JPEG, PNG, DOCX];
 
 /** A request being worked on this instance: a second with the same id waits for the first's answer. */
 const working = new Map<string, Promise<void>>();
@@ -410,15 +500,36 @@ fcRouter.post(
       let filed: ReturnType<typeof actSay>['suggested'] = [];
       /** The `updatedAt` this act put on the project: what a failed write puts back, only while it is still this act's. */
       let actAt: string | undefined;
+      /** A paper this act stored: taken out again where its card was not written. */
+      let storedPaper: string | undefined;
+      const dropPaper = async (): Promise<void> => {
+        if (storedPaper) await storageAdapter.deleteDocument(body.projectId, storedPaper).catch(() => undefined);
+      };
       try {
         if (body.op === 'photo') {
           const made = await actPhoto(actSeat, body);
           answer = made.answer;
           photo = made.photo;
+        } else if (body.op === 'document') {
+          const plan = planDocument(actSeat, body);
+          if ('held' in plan) answer = plan.held;
+          else {
+            // Fetched after every check and before anything is written. A file not had is never the kept answer: the claim is given
+            // back, so Field Companion signs a fresh address and sends the same request again.
+            const fetched = await fetchFcFile(body.file, { allowedOrigins: mediaOrigins(process.env.FIELD_COMPANION_MEDIA_ORIGINS), maxBytes: FC_DOCUMENT_MOST, types: DOCUMENT_TYPES_TAKEN, now: called.now });
+            if (!fetched.ok) return unkept(FC_FILE_STATUS[fetched.failure], { error: fetched.failure });
+            const made = await actDocument(actSeat, body, plan, { ...fetched, fileName: shownFileName(body.file.fileName) });
+            storedPaper = made.storageKey;
+            ({ answer, suggested: filed } = made);
+            actAt = seat.project.updatedAt = new Date().toISOString();
+            await saveOwn(body.projectId);
+            claim = undefined;
+          }
         } else {
           if (body.op === 'site_log') ({ answer, suggested: filed } = actSiteLog(actSeat, body, claimed.photos));
           else if (body.op === 'say') ({ answer, suggested: filed } = actSay(actSeat, body.text));
           else if (body.op === 'decide') answer = actDecide(actSeat, body.decisions);
+          else if (body.op === 'assign') ({ answer, suggested: filed } = actAssign(actSeat, body, ownerPeople(firmPeople(called.person.tenantId, called.now))));
           else ({ answer, suggested: filed } = actRegister(actSeat, body, claimed.photos));
           actAt = seat.project.updatedAt = new Date().toISOString();
           await saveOwn(body.projectId);
@@ -429,6 +540,7 @@ fcRouter.post(
         if (err instanceof StoreConflict) {
           // Somebody changed the project at the same moment: nothing is kept, and the same request may be sent again.
           await store.pullFresh(body.projectId).catch(() => undefined);
+          await dropPaper();
           return unkept(409, { error: 'conflict', detail: err.message });
         }
         if (!(err instanceof ActRefused)) {
@@ -436,7 +548,10 @@ fcRouter.post(
           // Whatever of it did land carries the request's mark, and the same request finds it. Once another request
           // has changed the project too, it is left, rather than drop that change: a later save may write this act
           // then, with its mark, and the same request sent again finds it done.
-          if (body.op !== 'photo' && actAt) await store.revert(body.projectId, actAt).catch(() => false);
+          if (body.op !== 'photo' && actAt) {
+            const reverted = await store.revert(body.projectId, actAt).catch(() => false);
+            if (reverted) await dropPaper();
+          }
           throw err;
         }
         status = err.status;

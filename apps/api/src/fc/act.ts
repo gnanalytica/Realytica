@@ -19,6 +19,12 @@
  * photograph is stored under it. So the same request done twice, on any
  * instance, is done once.
  * - `register`: a finding, risk or action, waiting as a suggested row.
+ * - `document`: a paper, fetched from Field Companion and stored, waiting as
+ *   a paper to file (`file_evidence`) in its department, with the line owed
+ *   it answers where the person named one. Nothing is filed until a lead or
+ *   signer there accepts it, and only then is the line marked in hand.
+ * - `assign`: a finding, risk or action given to a person from Field
+ *   Companion's board, waiting as a change of its owner (`ownerSuggestion`).
  *
  * Every op first asks the web's write gate: a viewer of the firm, or somebody
  * whose grant is read-only, writes nothing, whatever a stale team list says.
@@ -30,12 +36,17 @@
 
 import { createHash } from 'node:crypto';
 import {
+  FC_ASSIGN_DEPARTMENT,
   applyProjectChat,
   createChatProposal,
   departmentRole,
   fieldsInReach,
   logSiteEntry,
   noteProjectEdit,
+  openOwedLine,
+  ownerSuggestion,
+  owedRefOf,
+  papersOwedOpen,
   placeEntryShots,
   recordChangeProposal,
   refreshProjectDerived,
@@ -45,14 +56,20 @@ import {
   type CreateFindingInput,
   type CreateRiskInput,
   type DdProject,
+  type DepartmentKey,
+  type FcAssignKind,
   type FindingSeverity,
   type MayDecide,
+  type OwedRef,
+  type OwnerPerson,
   type ProjectGrant,
   type SiteLogPhoto,
 } from '@realytica/shared';
 import { mergeConversation } from '../auth/access';
+import { DOCUMENT_TYPES } from '../documents/register-read';
 import { storageAdapter } from '../storage';
 import type { FcAct } from './documents';
+import type { FcFileRef } from './files';
 import { mayWriteOn, type FcPerson } from './people';
 import { personName } from './reads';
 import { clip, projectUrl } from './shape';
@@ -95,10 +112,20 @@ function mayWrite(seat: ActSeat): void {
   throw new ActRefused(403, 'not_allowed', 'This person has read-only access to this project.');
 }
 
-function mayEditConstruction(seat: ActSeat): void {
+/** Whether a person may change what a department holds on a project: the write gate, then a lead's, contributor's or signer's role there. */
+export function editsIn(seat: Pick<ActSeat, 'person' | 'project' | 'complete' | 'grant'>, department: DepartmentKey): boolean {
+  if (!mayWriteOn(seat.person, seat)) return false;
+  return roleCanEdit(departmentRole(seat.project, { email: seat.person.email, workspaceRole: seat.person.firmRole }, department));
+}
+
+/** The write gate, then a role in the department that edits: `mayEditConstruction` for any department. */
+export function mayEditDepartment(seat: ActSeat, department: DepartmentKey): void {
   mayWrite(seat);
-  const role = departmentRole(seat.project, { email: seat.person.email, workspaceRole: seat.person.firmRole }, 'construction');
-  if (!roleCanEdit(role)) throw new ActRefused(403, 'not_allowed', 'That needs a lead, contributor or signer in construction.');
+  if (!editsIn(seat, department)) throw new ActRefused(403, 'not_allowed', `That needs a lead, contributor or signer in ${department}.`);
+}
+
+function mayEditConstruction(seat: ActSeat): void {
+  mayEditDepartment(seat, 'construction');
 }
 
 const keyHash = (seat: ActSeat): string => createHash('sha256').update(`${seat.person.tenantId}/${seat.person.ref}/${seat.requestId}`).digest('hex').slice(0, 24);
@@ -313,4 +340,181 @@ export function actRegister(
   noteProjectEdit(seat.project, `Suggested on WhatsApp: ${card.title}.`, { actor: seat.person.email });
   const suggested = waitingSuggestions(seat.project).filter((item) => item.id === card.id);
   return { answer: { suggestionId: card.id, url: projectUrl(seat.project.id, REGISTER_PANE[input.kind]) }, suggested };
+}
+
+/* ==================================================================== */
+/* document                                                              */
+/* ==================================================================== */
+
+/** The most a paper may be: Field Companion's storage takes no more (suite contract §9.2). */
+export const FC_DOCUMENT_MOST = 15 * 1024 * 1024;
+
+/** Where a paper sent with no line and no department waits: the site's own department. */
+const DOCUMENT_DEPARTMENT: DepartmentKey = 'construction';
+
+export interface DocumentInput {
+  file: FcFileRef;
+  title?: string;
+  department?: DepartmentKey;
+  owedKey?: string;
+  documentType?: string;
+  caption?: string;
+}
+
+export interface DocumentAnswer {
+  suggestionId: string;
+  department: DepartmentKey;
+  owed: { key: string; title: string; party?: string } | null;
+  /** The sender may accept it now: a lead or signer of its department. */
+  selfDecide: boolean;
+  url: string;
+}
+
+/** What a `document` op will do, worked out before anything is fetched or written. */
+export type DocumentPlan = { held: DocumentAnswer } | { department: DepartmentKey; owed?: OwedRef; expectedEvidenceId?: string };
+
+const paperCardId = (seat: ActSeat): string => `prp_fc_${keyHash(seat)}`;
+
+/**
+ * The department of a line that has none of its own (a request made by
+ * hand): the one the person named, else the site's. The same for
+ * `paper_match` and `document`, so a line offered in a department is sent to
+ * it.
+ */
+export function lineDepartment(own: DepartmentKey | undefined, asked: DepartmentKey | undefined): DepartmentKey {
+  return own ?? asked ?? DOCUMENT_DEPARTMENT;
+}
+
+function documentAnswer(seat: ActSeat, cardId: string, department: DepartmentKey, owed: OwedRef | undefined): DocumentAnswer {
+  const place = papersOwedOpen(department);
+  return {
+    suggestionId: cardId,
+    department,
+    owed: owed ? { key: owed.key, title: owed.title, ...(owed.party ? { party: owed.party } : {}) } : null,
+    selfDecide: seat.mayDecide(department),
+    url: projectUrl(seat.project.id, place.pane, place.extra),
+  };
+}
+
+/**
+ * Steps 1 to 4 of a `document` op (§9.5): who may send it, where it goes,
+ * and the line it answers. Throws `ActRefused` for a refusal to keep. The
+ * same request sent again, whose card is on the project already, gets its
+ * answer back here, before the line is looked at or the file fetched: by
+ * then the card may have been accepted and the line marked in hand, and the
+ * address the call carries may have run out.
+ */
+export function planDocument(seat: ActSeat, input: Pick<DocumentInput, 'department' | 'owedKey'>): DocumentPlan {
+  if (!seat.complete) throw new ActRefused(403, 'not_allowed', 'A collaborator sends papers in reply to a request.');
+  mayWrite(seat);
+  const held = (seat.project.chatProposals ?? []).find((card) => card.id === paperCardId(seat));
+  if (held) {
+    const department = (typeof held.payload.department === 'string' ? held.payload.department : DOCUMENT_DEPARTMENT) as DepartmentKey;
+    mayEditDepartment(seat, department);
+    return { held: documentAnswer(seat, held.id, department, owedRefOf(held.payload.owed)) };
+  }
+  if (!input.owedKey) {
+    const department = lineDepartment(undefined, input.department);
+    mayEditDepartment(seat, department);
+    return { department };
+  }
+  const line = openOwedLine(seat.view, input.owedKey, { now: seat.now.toISOString() });
+  // A field is not a paper, and is refused as such whoever asks; a line is looked for only in a department the person edits.
+  if (!line.ok && line.refused === 'not_a_paper') throw new ActRefused(422, 'not_a_paper', 'That line is a value on a sheet, not a paper.');
+  const department = lineDepartment(line.ok ? line.department : undefined, input.department);
+  mayEditDepartment(seat, department);
+  if (!line.ok && line.refused === 'already_in_hand') throw new ActRefused(409, 'already_in_hand', 'That paper is in hand already.');
+  if (!line.ok) throw new ActRefused(404, 'not_found', 'No such paper is owed on this project.');
+  return { department, owed: line.owed, ...(line.expectedEvidenceId ? { expectedEvidenceId: line.expectedEvidenceId } : {}) };
+}
+
+/** A paper's title where the person gave none: its file's name, without the extension, with "_" and "-" read as spaces. */
+function titleOf(fileName: string): string {
+  return clip(fileName.replace(/\.[^.]{1,8}$/, '').replace(/[_-]+/g, ' '), 200) || 'Document';
+}
+
+/**
+ * Store a fetched paper and add the card that files it when a person
+ * accepts it. Stored under a name worked out from the request, so the same
+ * request stored twice is stored once.
+ */
+export async function actDocument(
+  seat: ActSeat,
+  input: DocumentInput,
+  plan: Exclude<DocumentPlan, { held: DocumentAnswer }>,
+  file: { bytes: Buffer; contentType: string; ext: string; fileName: string },
+): Promise<{ answer: DocumentAnswer; suggested: FcSuggestion[]; storageKey: string }> {
+  const storageKey = `fc-doc-${keyHash(seat)}${file.ext}`;
+  await storageAdapter.putDocument(seat.project.id, storageKey, file.bytes, file.contentType);
+  const title = input.title?.trim() ? clip(input.title, 200) : titleOf(file.fileName);
+  const owed = plan.owed;
+  const rationale = `Sent on WhatsApp by ${personName(seat.person)}.${owed ? ` Answers “${owed.title}”${owed.party ? `, owed by ${owed.party}` : ''}.` : ''}`;
+  const documentType = input.documentType && DOCUMENT_TYPES.includes(input.documentType) ? input.documentType : undefined;
+  const card = createChatProposal(
+    'file_evidence',
+    `File paper: ${title}`,
+    rationale,
+    'Files the paper on the register when a person accepts this.',
+    {
+      storageKey,
+      fileName: file.fileName,
+      mimeType: file.contentType,
+      sizeBytes: file.bytes.length,
+      title,
+      kind: 'document',
+      source: 'whatsapp',
+      status: 'received',
+      department: plan.department,
+      via: 'whatsapp',
+      fcMediaId: input.file.fcMediaId,
+      sha256: input.file.sha256.toLowerCase(),
+      ...(documentType ? { documentType } : {}),
+      ...(owed ? { owed, ...(owed.line === 'c' && plan.expectedEvidenceId ? { evidenceId: plan.expectedEvidenceId } : {}) } : {}),
+    },
+    authorOf(seat.person),
+    { said: saidOnWhatsApp(seat, input.caption?.trim() || file.fileName, `fc:${seat.requestId}`) },
+  );
+  card.id = paperCardId(seat);
+  seat.project.chatProposals = [...(seat.project.chatProposals ?? []), card];
+  noteProjectEdit(seat.project, `Paper sent on WhatsApp: ${title}.`, { actor: seat.person.email });
+  const suggested = waitingSuggestions(seat.project).filter((item) => item.id === card.id);
+  return { answer: documentAnswer(seat, card.id, plan.department, owed), suggested, storageKey };
+}
+
+/* ==================================================================== */
+/* assign                                                                */
+/* ==================================================================== */
+
+const ASSIGN_PANE = { finding: 'findings', risk: 'risks', action: 'actions' } as const;
+
+export type AssignAnswer = { suggestionId: string; url: string } | { suggestionId: null; unchanged: true; url: string };
+
+/**
+ * A finding, risk or action given to a person from Field Companion's board:
+ * a change of its owner, waiting for a lead or signer of Construction
+ * (fields first). `expectOwnerRef` is who the board showed holding it; a row
+ * held by anybody else now is refused, 409, and nothing waits. Named by the
+ * request, so the same request made again finds its card, even after it was
+ * accepted.
+ */
+export function actAssign(
+  seat: ActSeat,
+  input: { kind: FcAssignKind; rowId: string; ownerRef: string; expectOwnerRef: string | null },
+  people: readonly OwnerPerson[],
+): { answer: AssignAnswer; suggested: FcSuggestion[] } {
+  mayEditDepartment(seat, FC_ASSIGN_DEPARTMENT);
+  const url = projectUrl(seat.project.id, ASSIGN_PANE[input.kind]);
+  const made = ownerSuggestion(seat.project, { ...input, actor: authorOf(seat.person), people, by: personName(seat.person), view: seat.view, id: paperCardId(seat) });
+  if (made.outcome === 'held') return { answer: { suggestionId: made.card.id, url }, suggested: [] };
+  if (made.outcome === 'unchanged') return { answer: { suggestionId: null, unchanged: true, url }, suggested: [] };
+  if (made.outcome === 'not_found') throw new ActRefused(404, 'not_found', `No such ${input.kind} on this project.`);
+  if (made.outcome === 'unknown_person') throw new ActRefused(422, 'unknown_person', 'That person is not one of the firm’s people on WhatsApp.');
+  if (made.outcome === 'conflict') {
+    const holder = made.ownerRef ? people.find((person) => person.ref === made.ownerRef) : undefined;
+    throw new ActRefused(409, 'conflict', `Somebody else holds this ${input.kind} now${holder ? `: ${holder.name ?? holder.email}` : ''}.`);
+  }
+  seat.project.chatProposals = [...(seat.project.chatProposals ?? []), made.card];
+  noteProjectEdit(seat.project, `Suggested from Field Companion: ${made.card.title}.`, { actor: seat.person.email });
+  const suggested = waitingSuggestions(seat.project).filter((item) => item.id === made.card.id);
+  return { answer: { suggestionId: made.card.id, url }, suggested };
 }

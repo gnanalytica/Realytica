@@ -18,6 +18,8 @@ import {
   milestoneWatch,
   myWorkOn,
   openAlerts,
+  owedPaperMatches,
+  papersOwed,
   progressSummary,
   projectDepartments,
   scheduleWatch,
@@ -27,6 +29,7 @@ import {
   type DepartmentRole,
   type MayDecide,
   type MilestoneWatch,
+  type PaperLine,
 } from '@realytica/shared';
 import { alertNamed, alertRecipients } from '../notify';
 import { mayWriteOn, seatOf, type FcPerson } from './people';
@@ -183,16 +186,92 @@ export function noCostReport(view: DdProject) {
 
 /* ---- papers owed ---- */
 
+/** The standings Field Companion reads on a paper still owed (suite contract §9.5). */
+const OWED_STANDING = new Set(['not_asked', 'asked', 'answered', 'partial']);
+
+type OwedRow = { title: string; source: string; pane: string; extra?: { item?: string; evidenceId?: string } };
+
+/**
+ * The line of the list a row of `papers_owed` is, for its key: a line of a
+ * list by the key its row opens, a document the checks expect by its row,
+ * else by its title where only one line of that kind has it. Undefined where
+ * none does, and the row is answered as before, with no key.
+ */
+function lineFinder(view: DdProject, now: Date): (row: OwedRow) => PaperLine | undefined {
+  const owed = papersOwed(view, { now: now.toISOString() });
+  const lines = [...owed.parties.flatMap((party) => party.lines), ...owed.expected].filter((line) => !line.key.startsWith('f:'));
+  const byKey = new Map(lines.map((line) => [line.key, line] as const));
+  const byEvidence = new Map<string, PaperLine>();
+  for (const line of lines) if (line.from === 'checks' && line.requirement?.evidenceId && !byEvidence.has(line.requirement.evidenceId)) byEvidence.set(line.requirement.evidenceId, line);
+  const fold = (text: string) => text.toLowerCase().replace(/\s+/g, ' ').trim();
+  return (row) => {
+    if (row.extra?.item?.startsWith('l:')) return byKey.get(row.extra.item);
+    if (row.pane === 'evidence' && row.extra?.evidenceId) return byEvidence.get(row.extra.evidenceId);
+    const from = row.pane === 'evidence' ? 'checks' : 'list';
+    const named = lines.filter((line) => line.from === from && fold(line.title) === fold(row.title));
+    // A document two checks expect is one row under each: the same paper, so the first stands for it.
+    const rows = new Set(named.map((line) => (line.from === 'checks' ? (line.requirement?.evidenceId ?? line.key) : line.key)));
+    return rows.size === 1 ? named[0] : undefined;
+  };
+}
+
 export function papersOwedAnswer(view: DdProject, now: Date) {
   const papers = acrossProjects([view], now).papers;
+  const lineOf = lineFinder(view, now);
   const parties = capped(
     papers.parties.map((party) => {
-      const rows = capped(party.papers.rows.map((row) => ({ title: clip(row.title), ...(row.when ? { due: row.when.slice(0, 10) } : {}) })));
+      const rows = capped(
+        party.papers.rows.map((row) => {
+          const line = lineOf(row as OwedRow);
+          return {
+            title: clip(row.title),
+            ...(row.when ? { due: row.when.slice(0, 10) } : {}),
+            ...(line ? { key: line.key, ...(line.department ? { department: line.department } : {}), ...(OWED_STANDING.has(line.standing) ? { standing: line.standing } : {}) } : {}),
+          };
+        }),
+      );
       const left = party.papers.count - rows.items.length;
       return { party: clip(party.party ?? 'Nobody named'), papers: rows.items, ...(left > 0 ? { more: left } : {}) };
     }),
   );
   return { total: papers.owed, parties: parties.items, ...(parties.more ? { more: parties.more } : {}) };
+}
+
+/* ---- paper_match ---- */
+
+/**
+ * The lines still owed that a paper may be for, by its names alone: the
+ * file's and what the person called it. Read off the person's own copy, and
+ * only lines in a department where they may send a paper (§9.5). A request
+ * made by hand has no department of its own: it is offered, and sent, in
+ * the one the person named, else Construction.
+ */
+export function paperMatchAnswer(
+  seat: FcSeat & { complete: boolean },
+  input: { fileName: string; title?: string; department?: DepartmentKey },
+  now: Date,
+  editsIn: (department: DepartmentKey) => boolean,
+  lineDepartment: (own: DepartmentKey | undefined, asked: DepartmentKey | undefined) => DepartmentKey,
+) {
+  const names = [input.fileName, ...(input.title ? [input.title] : [])];
+  const { candidates, more } = owedPaperMatches(seat.view, names, {
+    now: now.toISOString(),
+    ...(seat.complete ? {} : { outside: true }),
+    ...(input.department ? { department: input.department } : {}),
+    mayEdit: (department) => editsIn(lineDepartment(department, input.department)),
+  });
+  return {
+    candidates: candidates.map((candidate) => ({
+      key: candidate.key,
+      title: clip(candidate.title),
+      ...(candidate.party ? { party: clip(candidate.party) } : {}),
+      department: lineDepartment(candidate.department, input.department),
+      standing: candidate.standing,
+      ...(candidate.due ? { due: candidate.due } : {}),
+      sure: candidate.sure,
+    })),
+    more,
+  };
 }
 
 /* ---- registers ---- */
