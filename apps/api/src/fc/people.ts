@@ -14,9 +14,10 @@
  * A `g:` reference is the person's, not the grant's: what they reach is every
  * project their live grants open, the same as when they sign in. A reference
  * is accepted only while the record it names is in the linked firm and still
- * carries the phone the call says, and, for a `g:`, while the person holds a
- * live grant or a membership there; a grant of theirs that has ended still
- * names them, as it did before it ended.
+ * carries the phone the call says, and while the person is a member of the
+ * firm: somebody taken out of it is turned away here as on the web, whatever
+ * grants they still hold. A grant of theirs that has ended still names them,
+ * as it did before it ended.
  */
 
 import {
@@ -59,28 +60,29 @@ export function firmPeople(tenantId: string, now = new Date()): FcPerson[] {
   const members = (store.data.memberships ?? []).filter((member) => member.tenantId === tenantId);
   const every = grantsOf(tenantId);
   const grants = every.filter((grant) => !grantHasExpired(grant, now));
-  const emails = new Map<string, string>();
-  for (const row of [...members, ...grants]) if (!emails.has(fold(row.email))) emails.set(fold(row.email), row.email);
+  const emails = new Set([...members, ...grants].map((row) => fold(row.email)));
   const out: FcPerson[] = [];
-  for (const [key, email] of emails) {
+  for (const key of emails) {
     const membership = members.find((member) => fold(member.email) === key);
+    // Out of the firm is out of Field Companion too: the web turns away anybody with no membership, whatever grants they still hold.
+    if (!membership) continue;
     const held = grants.filter((grant) => fold(grant.email) === key);
-    const firmRole: WorkspaceRole = membership?.role ?? 'collaborator';
+    const firmRole: WorkspaceRole = membership.role;
     // Named by the earliest grant with a phone, ended ones included, so the reference outlives that grant. The phone itself is read off a live one.
     const live = held.find((grant) => grant.phone);
     const withPhone = live ? every.find((grant) => fold(grant.email) === key && grant.phone === live.phone) : undefined;
-    const memberRef = membership?.phone && (firmRole !== 'collaborator' || !withPhone);
-    const phone = memberRef ? membership!.phone : live?.phone;
+    const memberRef = membership.phone && (firmRole !== 'collaborator' || !withPhone);
+    const phone = memberRef ? membership.phone : live?.phone;
     if (!phone) continue;
     out.push({
-      ref: memberRef ? `m:${membershipIdOf(membership!)}` : `g:${withPhone!.id}`,
+      ref: memberRef ? `m:${membershipIdOf(membership)}` : `g:${withPhone!.id}`,
       tenantId,
-      email: membership?.email ?? email,
-      ...(membership?.name ? { name: membership.name } : {}),
+      email: membership.email,
+      ...(membership.name ? { name: membership.name } : {}),
       phone,
       firmRole,
       professionalRole: held.find((grant) => grant.professionalRole)?.professionalRole ?? null,
-      ...(membership ? { membership } : {}),
+      membership,
       grants: held,
     });
   }

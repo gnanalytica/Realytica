@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   WORKSPACE_ROLES,
+  grantHasExpired,
   membershipsFor,
   normalisePhone,
   phoneHeldByOther,
@@ -218,6 +219,11 @@ membersRouter.delete('/:email', needs('admin'), async (req, res) => {
     return;
   }
   store.data.memberships = all.filter((m) => m !== target);
+  // Out of the firm is off its projects too. Each grant is ended, not deleted: it stays on record, as an ended grant does.
+  const now = new Date();
+  for (const grant of store.data.grants ?? []) {
+    if (grant.tenantId === me.tenantId && sameEmail(grant.email, target.email) && !grantHasExpired(grant, now)) grant.expiresAt = now.toISOString();
+  }
   await store.save();
   res.status(204).end();
 });

@@ -1,0 +1,218 @@
+/**
+ * The Field Companion link, after the review of 14 December: who reaches a
+ * firm over WhatsApp once they are out of it, who may write there, and what
+ * the routes tell whom. Over real HTTP, with Field Companion a stub at an
+ * invented address; nothing leaves the machine.
+ *
+ * Six people, all invented: the owner, a viewer who is still a lead on the
+ * project's team list, and four collaborators working from grants (one who
+ * contributes, one with read-only access, one who is about to be removed,
+ * and one for whatever a test needs to change). Phones are fake.
+ */
+
+import assert from 'node:assert/strict';
+import { createSign, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { addMilestones, createProject, type DdProject, type ProjectGrant } from '@realytica/shared';
+import { signFc } from '../apps/api/src/fc/sign';
+
+const JWKS_URL = 'https://example.test/jwks-fc-review';
+const ISSUER = 'https://securetoken.google.com/realytica-fc-review';
+const AUDIENCE = 'realytica-fc-review';
+const FC = 'https://fc-review.example.test';
+const SECRET = 'e'.repeat(64);
+
+const signer = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const b64 = (o: unknown) => Buffer.from(JSON.stringify(o), 'utf8').toString('base64url');
+
+function tokenFor(subject: string, email: string): string {
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64({ alg: 'RS256', kid: 'k1', typ: 'JWT' });
+  const body = b64({ iss: ISSUER, aud: AUDIENCE, sub: subject, email, email_verified: true, iat: now - 5, exp: now + 3600 });
+  const sig = createSign('RSA-SHA256').update(`${header}.${body}`).sign(signer.privateKey);
+  return `${header}.${body}.${sig.toString('base64url')}`;
+}
+const jwkOf = (key: KeyObject) => ({ ...key.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' });
+
+let server: Server;
+let base: string;
+let dataDir: string;
+const realFetch = globalThis.fetch;
+
+/** What the stub Field Companion was sent, and what it answers next, by route, in turn; 200 once they run out. */
+const sent: Array<{ path: string; raw: string; headers: Record<string, string> }> = [];
+const answers = new Map<string, number[]>();
+let links = 0;
+
+async function call(method: string, route: string, opts: { token?: string; body?: unknown } = {}): Promise<{ status: number; body: any }> {
+  const res = await realFetch(`${base}${route}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}) },
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null };
+}
+
+let linkId = '';
+
+/** A call from Field Companion, signed as the contract says. */
+async function fc(route: string, body: unknown): Promise<{ status: number; body: any }> {
+  const raw = JSON.stringify(body);
+  const at = Math.floor(Date.now() / 1000);
+  const res = await realFetch(`${base}/api/fc/${route}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-rl-link': linkId, 'x-rl-timestamp': String(at), 'x-rl-signature': signFc(SECRET, at, raw) },
+    body: raw,
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null };
+}
+
+const owner = () => tokenFor('sub-asha', 'asha@firm.example');
+const contractor = () => tokenFor('sub-sam', 'sam@site.example');
+
+const ASHA = '+919800000000';
+const VERA = '+919800000011';
+const SAM = '+919800000012';
+const RITA = '+919800000013';
+const GUS = '+919800000014';
+
+let tenantId = '';
+let lake: DdProject;
+let asha = '';
+let vera = '';
+
+async function settle(): Promise<void> {
+  const { afterReplyWorkDone } = await import('../apps/api/src/runs/background');
+  await afterReplyWorkDone();
+}
+
+async function project(id: string): Promise<DdProject> {
+  const { store } = await import('../apps/api/src/store');
+  return store.data.projects!.find((held) => held.id === id)!;
+}
+
+function grantOf(id: string, email: string, phone: string, role: ProjectGrant['role'], projectId: string): ProjectGrant {
+  return { id, tenantId, projectId, email, phone, role, allAssessments: true, assessmentIds: [], allScopes: true, scopeKeys: [], areas: [], createdAt: new Date().toISOString(), createdBy: 'asha@firm.example' };
+}
+
+before(async () => {
+  dataDir = mkdtempSync(path.join(tmpdir(), 'realytica-fc-review-'));
+  process.env.REALYTICA_DATA_DIR = dataDir;
+  process.env.REALYTICA_AUTH_MODE = 'oidc';
+  process.env.REALYTICA_AUTH_ISSUER = ISSUER;
+  process.env.REALYTICA_AUTH_AUDIENCE = AUDIENCE;
+  process.env.REALYTICA_AUTH_JWKS_URL = JWKS_URL;
+  process.env.REALYTICA_CREDENTIAL_KEY = randomBytes(32).toString('base64');
+  process.env.FIELD_COMPANION_URL = FC;
+
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url === JWKS_URL) return new Response(JSON.stringify({ keys: [jwkOf(signer.publicKey)] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url.startsWith('http://127.0.0.1')) return realFetch(input as string, init);
+    if (url.startsWith(`${FC}/webhooks/realytica/`)) {
+      const route = url.slice(`${FC}/webhooks/realytica/`.length);
+      sent.push({ path: route, raw: String(init?.body ?? ''), headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+      if (route === 'link') {
+        links += 1;
+        return new Response(JSON.stringify({ linkId: `lnk-review-${links}`, orgName: 'Firm on Field Companion', secret: SECRET }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      const status = answers.get(route)?.shift() ?? 200;
+      if (status === 0) throw new TypeError('fetch failed');
+      return new Response('{}', { status });
+    }
+    throw new Error(`this test has no network: ${url}`);
+  }) as typeof fetch;
+
+  const { app, initApp } = await import('../apps/api/src/app');
+  await initApp();
+  server = app.listen(0);
+  await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  assert.equal((await call('GET', '/api/members', { token: owner() })).body.me.role, 'owner');
+  for (const [email, role] of [['vera@firm.example', 'viewer'], ['sam@site.example', 'collaborator'], ['rita@site.example', 'collaborator'], ['gus@site.example', 'collaborator']] as const) {
+    assert.equal((await call('POST', '/api/members', { token: owner(), body: { email, role } })).status, 201);
+  }
+
+  const { store } = await import('../apps/api/src/store');
+  const { membershipIdOf } = await import('../apps/api/src/auth/membership-id');
+  tenantId = store.data.tenants![0]!.id;
+  lake = createProject({ name: 'Lake Road offices', type: 'commercial', location: 'Lake Road', city: 'Kadamba' }, 'RYT-RV1');
+  lake.tenantId = tenantId;
+  addMilestones(lake, [{ name: 'Podium slab', weight: 10, plannedFinish: '2026-01-15' }], 'asha@firm.example');
+  const at = new Date().toISOString();
+  // A stale team list: the viewer and the read-only collaborator are still named construction leads on it.
+  lake.team = [
+    { email: 'vera@firm.example', name: 'Vera', departments: { construction: 'lead' }, addedAt: at, addedBy: 'asha@firm.example' },
+    { email: 'rita@site.example', name: 'Rita', departments: { construction: 'lead' }, addedAt: at, addedBy: 'asha@firm.example' },
+    { email: 'sam@site.example', name: 'Sam', departments: { construction: 'contributor' }, addedAt: at, addedBy: 'asha@firm.example' },
+    { email: 'gus@site.example', name: 'Gus', departments: { construction: 'contributor' }, addedAt: at, addedBy: 'asha@firm.example' },
+  ];
+  store.data.projects!.push(lake);
+  store.data.grants = [
+    grantOf('grant-sam', 'sam@site.example', SAM, 'contributor', lake.id),
+    grantOf('grant-rita', 'rita@site.example', RITA, 'reviewer', lake.id),
+    grantOf('grant-gus', 'gus@site.example', GUS, 'contributor', lake.id),
+  ];
+  for (const member of store.data.memberships!) {
+    if (member.email === 'asha@firm.example') member.phone = ASHA;
+    if (member.email === 'vera@firm.example') member.phone = VERA;
+  }
+  const idOf = (email: string) => membershipIdOf(store.data.memberships!.find((member) => member.email === email)!);
+  asha = `m:${idOf('asha@firm.example')}`;
+  vera = `m:${idOf('vera@firm.example')}`;
+  await store.save();
+
+  const made = await call('POST', '/api/integrations/field-companion/link', { token: owner(), body: { code: 'RL-ABCD-EFGH' } });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  linkId = 'lnk-review-1';
+  await settle();
+});
+
+after(async () => {
+  await settle();
+  globalThis.fetch = realFetch;
+  server?.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  rmSync(dataDir, { recursive: true, force: true });
+  for (const name of ['REALYTICA_DATA_DIR', 'REALYTICA_AUTH_MODE', 'REALYTICA_AUTH_ISSUER', 'REALYTICA_AUTH_AUDIENCE', 'REALYTICA_AUTH_JWKS_URL', 'REALYTICA_CREDENTIAL_KEY', 'FIELD_COMPANION_URL']) delete process.env[name];
+});
+
+describe('RLSEC-2: somebody taken out of the firm', () => {
+  it('loses WhatsApp at once, and their grants end with the membership', async () => {
+    const gus = 'g:grant-gus';
+    assert.equal((await fc('me', { ref: gus, phone: GUS })).status, 200, 'reaches the project before');
+    const removed = await call('DELETE', `/api/members/${encodeURIComponent('gus@site.example')}`, { token: owner() });
+    assert.equal(removed.status, 204);
+
+    assert.deepEqual(await fc('me', { ref: gus, phone: GUS }), { status: 403, body: { error: 'not_allowed' } });
+    assert.deepEqual((await fc('identify', { phone: GUS })).body, { people: [] });
+    const filed = await fc('act', { ref: gus, phone: GUS, requestId: 'gus-log', op: 'site_log', projectId: lake.id, date: '2026-12-14', text: 'Still here' });
+    assert.equal(filed.status, 403);
+    assert.equal((await project(lake.id)).siteLog?.some((entry) => entry.workDone === 'Still here') ?? false, false);
+
+    const { store } = await import('../apps/api/src/store');
+    const grant = store.data.grants!.find((held) => held.id === 'grant-gus')!;
+    assert.ok(grant.expiresAt && Date.parse(grant.expiresAt) <= Date.now(), 'the grant is ended, and kept on record');
+    const { syncSnapshot } = await import('../apps/api/src/fc/sync');
+    assert.equal(syncSnapshot(tenantId).people.some((person) => person.ref === gus), false, 'Field Companion is not sent them');
+  });
+
+  it('a grant left with no membership names nobody', async () => {
+    const { store } = await import('../apps/api/src/store');
+    store.data.grants!.push(grantOf('grant-ghost', 'ghost@site.example', '+919800000019', 'contributor', lake.id));
+    try {
+      assert.deepEqual((await fc('identify', { phone: '+919800000019' })).body, { people: [] });
+      assert.equal((await fc('me', { ref: 'g:grant-ghost', phone: '+919800000019' })).status, 403);
+    } finally {
+      store.data.grants = store.data.grants!.filter((held) => held.id !== 'grant-ghost');
+    }
+  });
+});
