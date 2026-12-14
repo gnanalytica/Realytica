@@ -185,13 +185,15 @@ const SECOND = 1000;
  * to spare.
  */
 export const DAILY_BUDGET_MS = 740 * SECOND;
-export const OFTEN_BUDGET_MS = 100 * SECOND;
+export const OFTEN_BUDGET_MS = 140 * SECOND;
 export const HOURLY_BUDGET_MS = 200 * SECOND;
 
 const tellJob: TimedJob = { key: 'tell', budgetMs: 45 * SECOND, run: async (now) => (await import('../cron/tell')).sweepTell(now) };
 /** The folder read stops itself: it is told its time, less what a file already being taken may need to finish. */
 const driveJob: TimedJob = { key: 'drive', budgetMs: 150 * SECOND, run: async (now, budgetMs) => (await import('../cron/drive-sync')).driveSync(now, { budgetMs: budgetMs - 30 * SECOND }) };
 const webhookRetryJob: TimedJob = { key: 'webhookRetry', budgetMs: 45 * SECOND, run: async (now) => ({ ...(await (await import('../cron/webhook-retry')).retryWebhooks(now)) }) };
+/** Field Companion: a snapshot sent where a firm changed, notices tried again, and on the daily run what waits for each lead or signer. */
+const fieldCompanionJob = (daily: boolean): TimedJob => ({ key: 'fieldCompanion', budgetMs: 45 * SECOND, run: async (now) => (await import('../cron/field-companion')).fieldCompanionCron(now, { daily }) });
 
 /** The daily run, in order. Alerts first, as before; the two that ask a model last. */
 export const DAILY_JOBS: readonly TimedJob[] = [
@@ -202,13 +204,14 @@ export const DAILY_JOBS: readonly TimedJob[] = [
   driveJob,
   { key: 'reportDay', budgetMs: 45 * SECOND, run: async (now) => (await import('../cron/report-day')).reportDay(now) },
   webhookRetryJob,
+  fieldCompanionJob(true),
   { key: 'lawWatch', budgetMs: 120 * SECOND, run: async (now) => (await import('../cron/law-watch')).lawWatchCron(now) },
   // The daily review stops starting projects after five minutes, and the call it is in may take one more.
   { key: 'fileSweep', budgetMs: 370 * SECOND, run: async (now) => (await import('../cron/file-sweep')).fileSweep(now) },
 ];
 
 /** What is worth bringing round every ten minutes: a notice goes ten minutes after the first, and a delivery is tried again an hour after it failed. */
-export const OFTEN_JOBS: readonly TimedJob[] = [tellJob, webhookRetryJob];
+export const OFTEN_JOBS: readonly TimedJob[] = [tellJob, webhookRetryJob, fieldCompanionJob(false)];
 
 /** A folder is polled, not watched, so how soon a file arrives is how often this runs. */
 export const HOURLY_JOBS: readonly TimedJob[] = [driveJob];

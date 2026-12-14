@@ -29,6 +29,7 @@ import { gatherTell, projectView, reachesEveryProject, takeTellDue, tellEvents, 
 import { liveGrant } from './auth/access';
 import { storageAdapter } from './storage';
 import { store } from './store';
+import { queueTold } from './fc/outbox';
 
 const SEND_TIMEOUT_MS = 6_000;
 
@@ -162,6 +163,8 @@ export async function sendTold(project: DdProject, messages: readonly TellOut[])
   const key = readEnv('RESEND_API_KEY');
   const from = readEnv('ALERT_FROM') ?? 'Realytica <alerts@gnanalytica.com>';
   const expo = readEnv('EXPO_ACCESS_TOKEN');
+  // Field Companion is told the same notices, for the people with a phone on a linked firm (`fc/outbox.ts`). It never throws.
+  await queueTold(project, messages);
   for (const message of messages) {
     let failed = false;
     try {
