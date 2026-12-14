@@ -4,8 +4,6 @@ import { z } from 'zod';
 import {
   WORKSPACE_ROLES,
   firmOf,
-  normalisePhone,
-  phoneHeldByOther,
   reachesEveryProject,
   recordAuditEvent,
   sameEmail,
@@ -21,6 +19,7 @@ import { isNamedOperator } from '../auth/operator';
 import { membershipIdFor } from '../auth/membership-id';
 import { changeFc } from '../fc/documents';
 import { phoneFor, setPersonPhone } from './members';
+import { notePhoneChange } from '../phone-change';
 
 /**
  * The firms on this deployment, for whoever runs it.
@@ -121,15 +120,14 @@ operatorRouter.post('/firms', async (req, res) => {
   // Read again: the save above may have taken in what another instance wrote, as a new list.
   const current = store.data.memberships ?? [];
   // The owner may already be in another firm: they are the same person, in one more firm, and switch between them.
+  // Not their phone: a phone in another firm may have been written there by somebody else, and here it would answer
+  // on WhatsApp as this firm's owner. They put it on themselves in this firm.
   const known = current.find((m) => sameEmail(m.email, ownerEmail));
-  // Their phone too, so Field Companion knows them on this firm's link; the firm is new, so nobody here holds it.
-  const phone = current.find((m) => sameEmail(m.email, ownerEmail) && m.phone)?.phone;
   const owner: Membership = {
     id: membershipIdFor(tenant.id, ownerEmail),
     tenantId: tenant.id,
     email: known?.email ?? ownerEmail,
     ...(known?.name ? { name: known.name } : {}),
-    ...(phone && normalisePhone(phone) ? { phone: normalisePhone(phone)! } : {}),
     role: 'owner',
     invitedBy: me.email,
     createdAt: at,
@@ -150,9 +148,9 @@ const personSchema = z.object({
  * Put a person in a firm with a role: somebody already in another firm, or
  * somebody new. Already in this one, their role there is changed, as long as
  * the firm keeps an owner. Their phone, if one is given, is checked against
- * the firm's other people; if none is given and they carry one in another
- * firm, it is carried here too where nobody in this firm holds it, so Field
- * Companion knows them on this firm's link as well.
+ * the firm's other people, written, and logged, and they are told by email.
+ * A phone they carry in another firm is not brought here: it may have been
+ * written there by somebody else.
  */
 operatorRouter.post('/firms/:id/people', async (req, res) => {
   const me = principalOf(req);
@@ -178,10 +176,6 @@ operatorRouter.post('/firms/:id/people', async (req, res) => {
       return;
     }
     phone = checked.phone;
-  } else {
-    const carried = elsewhere.find((m) => m.phone)?.phone;
-    const theirs = carried ? normalisePhone(carried) : undefined;
-    if (theirs && !phoneHeldByOther({ memberships, grants: store.data.grants ?? [] }, tenant.id, theirs, email)) phone = theirs;
   }
 
   const held = memberships.find((m) => m.tenantId === tenant.id && sameEmail(m.email, email));
@@ -191,9 +185,10 @@ operatorRouter.post('/firms/:id/people', async (req, res) => {
       return;
     }
     held.role = role;
-    // A phone written here is theirs in this firm, on their membership and every grant they hold in it; one carried over fills only an empty one.
-    if (parsed.data.phone?.trim() ? phone : phone && !held.phone) setPersonPhone(tenant.id, held.email, phone);
+    // A phone written here is theirs in this firm, on their membership and every grant they hold in it.
+    const change = phone ? setPersonPhone(tenant.id, held.email, phone) : undefined;
     await store.save();
+    if (change) notePhoneChange(change, me.email);
     res.json({ firm: tenant.id, email: held.email, role: held.role, ...(held.phone ? { phone: held.phone } : {}), signedIn: Boolean(held.subject), added: false });
     return;
   }
@@ -210,6 +205,7 @@ operatorRouter.post('/firms/:id/people', async (req, res) => {
   };
   memberships.push(membership);
   await store.save();
+  if (phone) notePhoneChange({ tenantId: tenant.id, email: membership.email, after: phone }, me.email);
   res.status(201).json({ firm: tenant.id, email: membership.email, role, ...(phone ? { phone } : {}), signedIn: false, added: true, inOtherFirms: elsewhere.length > 0 });
 });
 
@@ -229,8 +225,9 @@ async function syncDirty(tenantIds: string[]): Promise<void> {
  * counted there, and nowhere in the old one. What hangs on it goes with it.
  * Its collaborator grants are the project's, so they move, and each holder
  * is put in the new firm as a collaborator where they are not in it already,
- * or the grant would open nothing. A grant's phone that somebody else in the
- * new firm holds is taken off it and named in the answer. The team list is
+ * or the grant would open nothing. A grant's phone is the person's phone in
+ * the new firm where they have one there; one written only in the old firm is
+ * taken off and named in the answer, for the new firm to set. The team list is
  * kept as it is; the people on it who are not in the new firm are named in
  * the answer and on the project's trail, for the new firm to invite or take
  * off. Both firms' Field Companion snapshots are sent again.
@@ -285,12 +282,13 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
       addedAsCollaborators.push(grant.email);
     }
     if (!grant.phone) continue;
-    // The person's phone in the new firm wins; a phone somebody else there holds is not theirs to bring.
+    // The person's phone in the new firm is the one their grant carries there. A phone written in the old firm is not
+    // brought: it may have been put there by somebody else, and in the new firm it would answer as this person.
     if (member.phone) grant.phone = member.phone;
-    else if (phoneHeldByOther({ memberships, grants: store.data.grants ?? [] }, to.id, grant.phone, grant.email)) {
+    else {
       delete grant.phone;
       phonesTakenOff.push(grant.email);
-    } else setPersonPhone(to.id, grant.email, grant.phone);
+    }
   }
 
   const inFirm = (email: string) =>

@@ -312,7 +312,10 @@ describe('moving a project to another firm', () => {
     assert.equal(line.newValue, 'Sukruti Engineering');
     assert.match(line.reason ?? '', /sita@firm-one\.example/);
     assert.equal(store.data.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti);
-    assert.equal(store.data.memberships!.find((m) => m.tenantId === sukruti && m.email === 'sam@site.example')!.phone, SAM_PHONE);
+    // A phone written in the first firm is not brought into the second: the new firm sets it (RLSEC-3).
+    assert.deepEqual(moved.body.phonesTakenOff, ['sam@site.example']);
+    assert.equal(store.data.grants!.find((g) => g.id === 'grant-sam-multi')!.phone, undefined);
+    assert.equal(store.data.memberships!.find((m) => m.tenantId === sukruti && m.email === 'sam@site.example')!.phone, undefined);
 
     assert.equal((await readFc('fc-links')).links.find((l) => l.tenantId === firmOne)!.syncHash, undefined, 'marked to be sent again');
     const found = await fc('identify', { phone: OP_PHONE });
@@ -324,10 +327,46 @@ describe('moving a project to another firm', () => {
     assert.equal((await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: 'tnt_nowhere' } })).status, 404);
   });
 
-  it('gives an owner already in another firm the phone they carry there', async () => {
+  it('does not give an owner already in another firm the phone they carry there: it may have been written there by somebody else (RLSEC-3)', async () => {
     const res = await call('POST', '/api/operator/firms', { token: op(), body: { name: 'Third Firm', ownerEmail: 'op@runs.example' } });
     assert.equal(res.status, 201);
     const { store } = await import('../apps/api/src/store');
-    assert.equal(store.data.memberships!.find((m) => m.tenantId === res.body.firm.id && m.email === 'op@runs.example')!.phone, OP_PHONE);
+    assert.equal(store.data.memberships!.find((m) => m.tenantId === res.body.firm.id && m.email === 'op@runs.example')!.phone, undefined);
+  });
+
+  it('a phone one firm’s admin put on an invite never reaches another firm, and a phone the operator writes is told (RLSEC-3)', async () => {
+    const { store } = await import('../apps/api/src/store');
+    // The first firm's admin invites the future owner of a fourth firm, with a number of the admin's own.
+    assert.equal((await call('POST', '/api/members', { token: op(), firm: firmOne, body: { email: 'ceo@fourth.example', role: 'staff', phone: '+919800000031' } })).status, 201);
+    const fourth = await call('POST', '/api/operator/firms', { token: op(), body: { name: 'Fourth Firm', ownerEmail: 'ceo@fourth.example' } });
+    assert.equal(fourth.status, 201);
+    const firm = fourth.body.firm.id as string;
+    assert.equal(store.data.memberships!.find((m) => m.tenantId === firm && m.email === 'ceo@fourth.example')!.phone, undefined);
+    // Put in the firm again, or another person added, with no phone given: none is carried over either.
+    const again = await call('POST', `/api/operator/firms/${firm}/people`, { token: op(), body: { email: 'ceo@fourth.example', role: 'owner' } });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.phone, undefined);
+
+    process.env.REALYTICA_RESEND_API_KEY = 'test-resend-key';
+    const mails: Array<{ to: string[]; subject: string }> = [];
+    const stub = globalThis.fetch;
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      if (String(input) === 'https://api.resend.com/emails') {
+        mails.push(JSON.parse(String(init?.body)) as { to: string[]; subject: string });
+        return new Response('{}', { status: 200 });
+      }
+      return stub(input as string, init);
+    }) as typeof fetch;
+    try {
+      const added = await call('POST', `/api/operator/firms/${firm}/people`, { token: op(), body: { email: 'site@fourth.example', role: 'staff', phone: '+919800000032' } });
+      assert.equal(added.status, 201);
+      const changed = await call('POST', `/api/operator/firms/${firm}/people`, { token: op(), body: { email: 'ceo@fourth.example', role: 'owner', phone: '+919800000033' } });
+      assert.equal(changed.status, 200);
+      await settle();
+    } finally {
+      globalThis.fetch = stub;
+      delete process.env.REALYTICA_RESEND_API_KEY;
+    }
+    assert.deepEqual(mails.filter((mail) => mail.subject === 'Your phone on Realytica was changed').map((mail) => mail.to[0]).sort(), ['ceo@fourth.example', 'site@fourth.example']);
   });
 });

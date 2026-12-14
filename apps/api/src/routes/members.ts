@@ -159,9 +159,10 @@ membersRouter.post('/', needs('admin'), async (req, res) => {
   if (!store.data.memberships) store.data.memberships = [];
   store.data.memberships.push(membership);
   await store.save();
-  // No email is sent: the invite is a row that the address can claim on its
+  // No invite is mailed: the invite is a row that the address can claim on its
   // next sign-in. Telling somebody they can sign in is a thing this product
-  // does not need to own.
+  // does not need to own. A phone written on them is told, as any change to it is.
+  if (membership.phone) notePhoneChange({ tenantId: me.tenantId, email: membership.email, after: membership.phone }, me.email);
   res.status(201).json({ email: membership.email, ...(membership.phone ? { phone: membership.phone } : {}), role: membership.role, signedIn: false });
 });
 
