@@ -137,7 +137,7 @@ People are found by phone. A firm member (membership) and a collaborator on a pr
 
 `GET /api/members` and `GET /api/projects/:projectId/people` answer each person's `phone` where one is set. A phone that is not one answers `400`.
 
-Field Companion names people by reference: a firm member `m:<membershipId>`, a collaborator `g:<grantId>`. A grant has its id (`grn_…`). A membership's id (`mem_…`) is worked out from the firm and the address (`apps/api/src/auth/membership-id.ts`), so every instance reading the same row gives it the same id, and it is written on the row. A person who is both a member and a collaborator is named once: by their membership, unless they are a collaborator in the firm and only a grant carries the phone.
+Field Companion names people by reference: a firm member `m:<membershipId>`, a collaborator `g:<grantId>`. A grant has its id (`grn_…`). A membership's id (`mem_…`) is worked out from the firm and the address (`apps/api/src/auth/membership-id.ts`), so every instance reading the same row gives it the same id, and it is written on the row. A person who is both a member and a collaborator is named once: by their membership, unless they are a collaborator in the firm and only a grant carries the phone. A collaborator's `g:` names their earliest grant that carries the phone, ended or not, so it stays the same while their grants come and go; an ended grant of theirs still names them, and what they reach is their live grants. A person's phone changed by somebody else is written in the log with who changed it, and the person is sent an email saying so (where mail is set up): the phone is who answers as them on WhatsApp.
 
 ### Linking a firm
 
@@ -175,7 +175,7 @@ The test vector: secret `0123456789abcdef0123456789abcdef0123456789abcdef0123456
 | `work` | `projectId?` | `{ items: [{ kind, projectId, title, due?, url }] }`: suggestions they may accept, papers owed and actions on them, alerts for them |
 | `status` | `projectId` | `{ project: { name, reference, stage, health, percentComplete, plannedCompletion, projectedCompletion, extensionLikely }, milestones: { late, slipping, dueIn30 }, cost, papersOwed: { total, byParty }, alerts: { open, byKind }, decisionsWaiting, suggestionsWaiting }`. `cost` is read from the last issued Cost Report only, or `null` |
 | `milestones` | `projectId, filter: late \| due \| all` | `{ milestones: [{ id, name, planned, projected, percent, standing }] }` |
-| `cost` | `projectId` | `{ asAt, currency, budget, forecast, variance, report, packages: [{ name, budget, forecast, movement, reason }] }`, movement against the Cost Report issued before it, or `null` |
+| `cost` | `projectId` | `{ asAt, currency, budget, forecast, variance, report, packages: [{ name, budget, forecast, movement, reason }] }`, movement against the Cost Report issued before it. Where none was issued, the same shape with `asAt`, `budget`, `forecast`, `variance` and `report` null and no packages |
 | `papers_owed` | `projectId` | `{ total, parties: [{ party, papers: [{ title, due? }] }] }` |
 | `registers` | `projectId, kind: findings \| risks \| actions \| decisions, state: open \| all` | `{ items: [{ id, title, owner?, due?, severity?, status }] }` |
 | `suggestions` | `projectId` | `{ items: [{ id, place, label, value, source: { kind: paper \| said \| public, title, page?, quote? }, by, at }] }`: what waits that this person may accept |
@@ -186,15 +186,15 @@ The test vector: secret `0123456789abcdef0123456789abcdef0123456789abcdef0123456
 
 `403 {"error":"not_allowed"}`: the ref does not name that phone in the firm, or the person may not do that. `404 {"error":"not_found"}`: no such project for them, or no such route. A body larger than 5 MB is `413` before its signature can be checked, and more than 600 calls a minute from one address is `429`. `400 {"error":"bad_request","detail"}`: a body that does not fit.
 
-`act` is done once for each `requestId` a person sends: the answer is kept seven days and given again, status and all, to the same request.
+`act` is done once for each `requestId` a person sends: the answer is kept seven days and given again, status and all, to the same request. Every op done is `200`. The request is claimed in storage before anything is written, so the same request reaching another instance while the first works is answered `202 {"status":"working"}` and does nothing; ask again with the same id for the answer. A claim older than five minutes was a call that died, and is taken over.
 
 | `op` | Body | Answers | Who |
 |---|---|---|---|
-| `photo` | `contentType: image/jpeg \| image/png, base64, takenAt, lat?, lng?, stationId?, caption?` | `201 { photoRef }`. At most 3 MB (`413`); a file that is not the picture it says is `400` | a construction lead, contributor or signer |
-| `site_log` | `date, text, manpower?, weather?, readings?: [{ milestoneId, percent }], photoRefs?` | `201 { entryId, url }`. The entry is filed as the site app files one; each reading waits on its milestone as a suggestion; a photograph is placed at its station, else the one within 30 m, else left without a place | the same |
-| `say` | `text` | `201 { suggested: [{ place, label, value }], url }`. Read as the web chat reads a message, and every value and row it finds waits as a suggestion said on WhatsApp; nothing is accepted | anybody who may write on the project |
+| `photo` | `contentType: image/jpeg \| image/png, base64, takenAt, lat?, lng?, stationId?, caption?` | `200 { photoRef }`. At most 3 MB (`413`); a file that is not the picture it says is `400` | a construction lead, contributor or signer |
+| `site_log` | `date, text, manpower?, weather?, readings?: [{ milestoneId, percent }], photoRefs?` | `200 { entryId, url }`. The entry is filed as the site app files one; each reading waits on its milestone as a suggestion; a photograph is placed at its station, else the one within 30 m, else left without a place | the same |
+| `say` | `text` | `200 { suggested: [{ place, label, value }], url }`. Read as the web chat reads a message, and every value and row it finds waits as a suggestion said on WhatsApp; nothing is accepted | anybody who may write on the project |
 | `decide` | `decisions: [{ suggestionId, accept: true } \| { suggestionId, accept: false, reason }]` | `200 { done: [ids], refused: [{ suggestionId, why }] }`. Each is checked on its own: only a lead or signer of the department it is in | anybody on the project; each item is refused unless they lead or sign its department |
-| `register` | `kind: finding \| risk \| action, title, detail?, severity?, owner?, due?, photoRefs?` | `201 { suggestionId, url }`: the row waits for a lead or signer of Construction | a construction lead, contributor or signer |
+| `register` | `kind: finding \| risk \| action, title, detail?, severity?, owner?, due?, photoRefs?` | `200 { suggestionId, url }`: the row waits for a lead or signer of Construction | a construction lead, contributor or signer |
 
 ### What Realytica sends
 

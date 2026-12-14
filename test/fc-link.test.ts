@@ -77,6 +77,16 @@ async function fc(route: string, body: unknown, spoil: { link?: string; at?: num
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
+/**
+ * What Field Companion's client counts as an answer, by its own rules: an act or a read is
+ * done only on a 200 whose body is a JSON object (`z.record`). Anything else it reads as no
+ * answer, and offers the person the same request again.
+ */
+function fieldCompanionTakes(answer: { status: number; body: unknown }): void {
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.ok(answer.body !== null && typeof answer.body === 'object' && !Array.isArray(answer.body), `not an object: ${JSON.stringify(answer.body)}`);
+}
+
 const owner = () => tokenFor('sub-dev', 'dev@builders.example');
 const staff = () => tokenFor('sub-sita', 'sita@builders.example');
 const viewer = () => tokenFor('sub-vera', 'vera@builders.example');
@@ -306,6 +316,25 @@ describe('who a phone is, and what they reach', () => {
     assert.deepEqual(me.body.projects.map((p: { id: string }) => p.id), [lake.id]);
   });
 
+  it('a collaborator’s ref outlives the grant it is named by', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const first = store.data.grants!.find((held) => held.id === 'grant-sam')!;
+    const later: ProjectGrant = { ...first, id: 'grant-sam-hill', projectId: hill.id, createdAt: new Date(Date.parse(first.createdAt) + 1000).toISOString() };
+    store.data.grants!.push(later);
+    first.expiresAt = '2020-01-01T00:00:00.000Z';
+    try {
+      const found = await fc('identify', { phone: SAM_PHONE });
+      assert.equal(found.body.people[0]?.ref, sam, 'the same ref Field Companion holds');
+      const me = await fc('me', { ref: sam, phone: SAM_PHONE });
+      assert.equal(me.status, 200, JSON.stringify(me.body));
+      assert.deepEqual(me.body.projects.map((p: { id: string }) => p.id), [hill.id], 'what they reach is their live grants');
+      assert.equal((await fc('status', { ref: sam, phone: SAM_PHONE, projectId: lake.id })).status, 404, 'the ended grant opens nothing');
+    } finally {
+      delete first.expiresAt;
+      store.data.grants = store.data.grants!.filter((held) => held.id !== later.id);
+    }
+  });
+
   it('a project not theirs to open is not found: another firm’s, or one their grant does not name', async () => {
     assert.deepEqual(await fc('status', { ref: dev, phone: DEV_PHONE, projectId: elsewhere.id }), { status: 404, body: { error: 'not_found' } });
     assert.deepEqual(await fc('status', { ref: sam, phone: SAM_PHONE, projectId: hill.id }), { status: 404, body: { error: 'not_found' } });
@@ -329,6 +358,12 @@ describe('the reads', () => {
     assert.equal(status.body.project.plannedCompletion?.slice(0, 10), '2027-06-30');
     assert.deepEqual(status.body.milestones.late.map((m: { name: string }) => m.name), ['Podium slab']);
     assert.equal(status.body.cost, null, 'no Cost Report is issued');
+    // The cost route itself answers an object Field Companion takes, saying none was issued.
+    const cost = await fc('cost', { ref: dev, phone: DEV_PHONE, projectId: lake.id });
+    fieldCompanionTakes(cost);
+    assert.equal(cost.body.asAt, null);
+    assert.equal(cost.body.forecast, null);
+    assert.deepEqual(cost.body.packages, []);
     assert.ok(status.body.papersOwed.total >= 1);
     assert.equal(typeof status.body.decisionsWaiting, 'number');
   });
@@ -375,7 +410,7 @@ describe('act', () => {
   it('say lands as suggestions only, said on WhatsApp, and nothing is accepted', async () => {
     const before = (await project(lake.id)).findings.length;
     const said = await fc('act', { ref: sita, phone: SITA_PHONE, requestId: 'say-1', op: 'say', projectId: lake.id, text: 'Add a finding: cracks in the podium slab near grid C4' });
-    assert.equal(said.status, 201, JSON.stringify(said.body));
+    fieldCompanionTakes(said);
     assert.ok(said.body.suggested.length >= 1, JSON.stringify(said.body));
     assert.equal((await project(lake.id)).findings.length, before, 'no finding is written');
     // Staff do not decide, so nothing waits for them; the owner leads and is offered it.
@@ -410,7 +445,7 @@ describe('act', () => {
     const body = { ref: dev, phone: DEV_PHONE, requestId: 'log-1', op: 'site_log', projectId: lake.id, date: '2026-12-14', text: 'Tower 1 roof slab cast to 40%', manpower: 32, readings: [{ milestoneId: milestone.id, percent: 40 }] };
     const first = await fc('act', body);
     const second = await fc('act', body);
-    assert.equal(first.status, 201, JSON.stringify(first.body));
+    fieldCompanionTakes(first);
     assert.deepEqual(second, first);
     assert.equal((await project(lake.id)).siteLog!.length, entries + 1);
     // The reading waits on the milestone: its percent is not moved by the entry.
@@ -422,10 +457,10 @@ describe('act', () => {
   it('a photograph is stored and taken up by an entry', async () => {
     const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(64)]).toString('base64');
     const photo = await fc('act', { ref: sam, phone: SAM_PHONE, requestId: 'photo-1', op: 'photo', projectId: lake.id, contentType: 'image/jpeg', base64: jpeg, takenAt: '2026-12-14T09:00:00Z' });
-    assert.equal(photo.status, 201, JSON.stringify(photo.body));
+    fieldCompanionTakes(photo);
     assert.match(photo.body.photoRef, /^ph_/);
     const entry = await fc('act', { ref: sam, phone: SAM_PHONE, requestId: 'log-2', op: 'site_log', projectId: lake.id, date: '2026-12-14', text: 'Shuttering for the ramp', photoRefs: [photo.body.photoRef] });
-    assert.equal(entry.status, 201, JSON.stringify(entry.body));
+    fieldCompanionTakes(entry);
     const filed = (await project(lake.id)).siteLog!.find((held) => held.id === entry.body.entryId)!;
     assert.equal(filed.photos.length, 1);
     // A photograph of another person's is not theirs to name.
@@ -440,13 +475,51 @@ describe('act', () => {
 
   it('register files a suggested row, and staff in construction may not without the role', async () => {
     const filed = await fc('act', { ref: sam, phone: SAM_PHONE, requestId: 'reg-1', op: 'register', projectId: lake.id, kind: 'risk', title: 'Crane over the school wall', severity: 'high' });
-    assert.equal(filed.status, 201, JSON.stringify(filed.body));
+    fieldCompanionTakes(filed);
     const card = (await project(lake.id)).chatProposals.find((held) => held.id === filed.body.suggestionId)!;
     assert.equal(card.status, 'proposed');
     assert.equal(card.kind, 'add_risk');
     assert.equal(card.said?.via, 'whatsapp');
     // A viewer has no phone; a collaborator with read-only access is refused. Sam on a project with no grant is not found.
     assert.equal((await fc('act', { ref: sam, phone: SAM_PHONE, requestId: 'reg-2', op: 'register', projectId: hill.id, kind: 'risk', title: 'x' })).status, 404);
+  });
+});
+
+describe('the same request on two instances', () => {
+  it('is answered "still working", and done nothing, while another instance holds it; once that claim is old it is done once', async () => {
+    const { changeFc } = await import('../apps/api/src/fc/documents');
+    const key = `${tenantId}/${dev}/reg-busy`;
+    await changeFc('fc-acts', (doc) => {
+      doc.acts.push({ key, at: new Date().toISOString(), status: 202, answer: { status: 'working' }, pending: true, claim: 'another-instance' });
+    });
+    const cards = async () => (await project(lake.id)).chatProposals.length;
+    const before = await cards();
+    const body = { ref: dev, phone: DEV_PHONE, requestId: 'reg-busy', op: 'register', projectId: lake.id, kind: 'finding', title: 'Water in lift pit' };
+    assert.deepEqual(await fc('act', body), { status: 202, body: { status: 'working' } });
+    assert.equal(await cards(), before, 'nothing written');
+    // A claim held past its time was a call that died: the request is taken over.
+    await changeFc('fc-acts', (doc) => {
+      doc.acts.find((act) => act.key === key)!.at = new Date(Date.now() - 10 * 60_000).toISOString();
+    });
+    const done = await fc('act', body);
+    fieldCompanionTakes(done);
+    assert.equal(await cards(), before + 1);
+    assert.deepEqual(await fc('act', body), done);
+    // The answer lost after the write (its document not written): the same request finds its row, and files no second.
+    await changeFc('fc-acts', (doc) => {
+      doc.acts = doc.acts.filter((act) => act.key !== key);
+    });
+    const again = await fc('act', body);
+    fieldCompanionTakes(again);
+    assert.equal(again.body.suggestionId, done.body.suggestionId);
+    assert.equal(await cards(), before + 1);
+  });
+
+  it('given back when nothing was kept, so the same request may be sent again', async () => {
+    const { readFc } = await import('../apps/api/src/fc/documents');
+    // A project not theirs: 404, nothing kept, and no claim left behind.
+    assert.equal((await fc('act', { ref: sam, phone: SAM_PHONE, requestId: 'reg-nowhere', op: 'register', projectId: hill.id, kind: 'risk', title: 'x' })).status, 404);
+    assert.equal((await readFc('fc-acts')).acts.some((act) => act.key.endsWith('/reg-nowhere')), false);
   });
 });
 
@@ -459,6 +532,8 @@ describe('notices for Field Companion', () => {
     const before = sent.filter((held) => held.path === 'event').length;
     const notice = { kind: 'alert' as const, title: 'Plan sanction expiring', detail: 'Valid until 1 Nov 2026', action: 'Open it in Realytica.', url: 'https://app.example.test/projects/x' };
     assert.equal(await queueNotices(tenantId, [{ key: 'test/retry', projectId: lake.id, email: 'dev@builders.example', notice }, { key: 'test/retry', projectId: lake.id, email: 'vera@builders.example', notice }]), 1, 'the viewer has no phone');
+    // Tried at once, past the call that queued it: nothing waits on Field Companion.
+    await settle();
     let event = (await readFc('fc-outbox')).events.find((held) => held.eventId === fcEventId('test/retry', dev))!;
     assert.equal(event.status, 'pending');
     assert.equal(event.attempts, 1);
@@ -484,6 +559,7 @@ describe('notices for Field Companion', () => {
       { to: 'sita@builders.example', key: 'ntc_e2e', ids: ['ntc_e2e'], lines: [line('ntc_e2e')] },
       { to: 'vera@builders.example', key: 'ntc_e2e_v', ids: ['ntc_e2e_v'], lines: [line('ntc_e2e_v')] },
     ]);
+    await settle();
     const posted = sent.filter((held) => held.path === 'event').slice(before).map((held) => JSON.parse(held.raw));
     assert.equal(posted.length, 1, 'the viewer has no phone and is not sent one');
     assert.deepEqual(posted[0].recipients, [sita]);
@@ -492,12 +568,28 @@ describe('notices for Field Companion', () => {
     assert.equal(posted[0].notice.title, 'Soil investigation report filed');
   });
 
+  it('are signed at the moment they are sent, however long ago the run began', async () => {
+    const { pushSync } = await import('../apps/api/src/fc/sync');
+    const { queueNotices } = await import('../apps/api/src/fc/outbox');
+    const { verifyFc } = await import('../apps/api/src/fc/sign');
+    const began = new Date(Date.now() - 15 * 60_000);
+    const verifies = (held: { raw: string; headers: Record<string, string> }) => verifyFc(SECRET, held.headers['x-rl-timestamp'], held.headers['x-rl-signature'], Buffer.from(held.raw));
+    assert.equal(await pushSync(tenantId, { force: true, now: began }), 'sent');
+    assert.deepEqual(verifies(sent.filter((held) => held.path === 'sync').at(-1)!), { ok: true });
+    await queueNotices(tenantId, [{ key: 'test/late-run', projectId: lake.id, email: 'dev@builders.example', notice: { kind: 'alert', title: 't', detail: '', action: 'a', url: 'https://app.example.test' } }], began);
+    await settle();
+    assert.deepEqual(verifies(sent.filter((held) => held.path === 'event').at(-1)!), { ok: true });
+    const shown = await call('GET', '/api/integrations/field-companion', { token: owner() });
+    assert.equal(shown.body.link.linked, true, 'the link stands');
+  });
+
   it('are not tried again after an answer that is final', async () => {
     const { queueNotices, deliverOutbox, fcEventId } = await import('../apps/api/src/fc/outbox');
     const { readFc } = await import('../apps/api/src/fc/documents');
     const eventId = fcEventId('test/final', dev);
     eventAnswers.set(eventId, [422]);
     await queueNotices(tenantId, [{ key: 'test/final', projectId: lake.id, email: 'dev@builders.example', notice: { kind: 'paper_filed', title: 't', detail: '', action: 'a', url: 'https://app.example.test' } }]);
+    await settle();
     const tried = () => sent.filter((held) => held.path === 'event' && JSON.parse(held.raw).eventId === eventId).length;
     assert.equal(tried(), 1);
     await deliverOutbox({ now: new Date(Date.now() + 86_400_000) });
@@ -529,6 +621,22 @@ describe('ending the link', () => {
     assert.equal(told.raw, '{}');
     assert.equal(told.headers['x-rl-link'], 'lnk-test-2');
     assert.equal(told.headers['x-rl-signature'], signFc(SECRET, told.headers['x-rl-timestamp']!, '{}'));
+    assert.equal((await fc('identify', { phone: DEV_PHONE })).status, 401);
+  });
+});
+
+describe('a notice Field Companion answers 401', () => {
+  it('ends the link here: it holds no such link any more', async () => {
+    assert.equal((await call('POST', '/api/integrations/field-companion/link', { token: owner(), body: { code: 'RL-ABCD-EFGM' } })).status, 201);
+    await settle();
+    linkId = 'lnk-test-3';
+    const { queueNotices, fcEventId } = await import('../apps/api/src/fc/outbox');
+    eventAnswers.set(fcEventId('test/ended', dev), [401]);
+    await queueNotices(tenantId, [{ key: 'test/ended', projectId: lake.id, email: 'dev@builders.example', notice: { kind: 'alert', title: 't', detail: '', action: 'a', url: 'https://app.example.test' } }]);
+    await settle();
+    const shown = await call('GET', '/api/integrations/field-companion', { token: owner() });
+    assert.equal(shown.body.link.linked, false);
+    assert.equal(shown.body.link.ended.by, 'field-companion');
     assert.equal((await fc('identify', { phone: DEV_PHONE })).status, 401);
   });
 });
