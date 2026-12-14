@@ -14,7 +14,10 @@ import {
 } from '@realytica/shared';
 import { randomUUID } from 'node:crypto';
 import { store } from '../store';
+import { membershipIdFor } from '../auth/membership-id';
 import { needs, principalOf } from '../auth/middleware';
+import { phoneFor, setPersonPhone } from './members';
+import { notePhoneChange, type PhoneChange } from '../phone-change';
 
 /**
  * Who is on this project, and how much of it they get.
@@ -47,6 +50,8 @@ const reachSchema = z.object({
   expiresAt: z.string().datetime().or(z.literal('')).optional(),
   note: z.string().max(500).optional(),
   professionalRole: z.string().trim().max(80).optional(),
+  /** The person's phone, put on their membership and every grant they hold in the firm. Empty or null takes it off. */
+  phone: z.string().trim().max(40).nullable().optional(),
 });
 
 const addSchema = reachSchema.extend({ email: z.string().trim().email() });
@@ -83,7 +88,7 @@ projectPeopleRouter.get('/', needs('read'), (req, res) => {
     // so rather than reading as though nobody is on the file.
     staff: roster
       .filter((m) => m.role !== 'collaborator')
-      .map((m) => ({ email: m.email, name: m.name, role: m.role }))
+      .map((m) => ({ email: m.email, name: m.name, ...(m.phone ? { phone: m.phone } : {}), role: m.role }))
       .sort((a, b) => a.email.localeCompare(b.email)),
   });
 });
@@ -96,9 +101,14 @@ projectPeopleRouter.post('/', needs('admin'), async (req, res) => {
     res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() });
     return;
   }
-  const { email, ...reach } = parsed.data;
+  const { email, phone: written, ...reach } = parsed.data;
   if (grants().some((g) => g.tenantId === me.tenantId && g.projectId === projectId && sameEmail(g.email, email))) {
     res.status(409).json({ error: 'That address is already on this project.' });
+    return;
+  }
+  const phone = written === undefined ? undefined : phoneFor(me.tenantId, email, written);
+  if (phone && !phone.ok) {
+    res.status(phone.status).json({ error: phone.error });
     return;
   }
 
@@ -112,6 +122,7 @@ projectPeopleRouter.post('/', needs('admin'), async (req, res) => {
   if (!existing) {
     store.data.memberships ??= [];
     store.data.memberships.push({
+      id: membershipIdFor(me.tenantId, email),
       tenantId: me.tenantId,
       email: email.trim(),
       role: 'collaborator',
@@ -125,7 +136,13 @@ projectPeopleRouter.post('/', needs('admin'), async (req, res) => {
     { id: `grn_${randomUUID()}`, tenantId: me.tenantId, projectId, createdBy: me.email },
   );
   grants().push(grant);
+  // The phone is the person's, not this grant's: what was written goes on every record of theirs in the firm, and a
+  // grant added without one carries the one they already have.
+  const held = members(me.tenantId).find((m) => sameEmail(m.email, email))?.phone;
+  const phoneChange = setPersonPhone(me.tenantId, email, phone ? phone.phone : held);
   await store.save();
+  // The phone is who answers as this person on WhatsApp: a change to it is logged, and they are told.
+  if (phoneChange) notePhoneChange(phoneChange, me.email);
   res.status(201).json(grant);
 });
 
@@ -143,8 +160,19 @@ projectPeopleRouter.patch('/:grantId', needs('admin'), async (req, res) => {
     res.status(404).json({ error: 'Nobody by that record is on this project.' });
     return;
   }
-  patchProjectGrant(grant, { ...parsed.data, expiresAt: parsed.data.expiresAt });
+  const { phone: written, ...reach } = parsed.data;
+  let phoneChange: PhoneChange | undefined;
+  if (written !== undefined) {
+    const phone = phoneFor(me.tenantId, grant.email, written);
+    if (!phone.ok) {
+      res.status(phone.status).json({ error: phone.error });
+      return;
+    }
+    phoneChange = setPersonPhone(me.tenantId, grant.email, phone.phone);
+  }
+  patchProjectGrant(grant, { ...reach, expiresAt: reach.expiresAt });
   await store.save();
+  if (phoneChange) notePhoneChange(phoneChange, me.email);
   res.json(grant);
 });
 

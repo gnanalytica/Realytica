@@ -463,7 +463,7 @@ function targetsOf(phrase: string): Target[] {
  */
 export function functionsNamed(words: string): Array<MenuFunction & { menu: DepartmentKey }> {
   const targets = targetsOf(words);
-  // "Commercial & Operations" is a department. With a path sign between the words it is one of its functions.
+  // A department's whole name is the department. With a path sign between the words it is one of its functions, where one is called so.
   if (targets.some((t) => t.department && !t.fn) && !/[›>/]/.test(words)) return [];
   return [...new Set(targets.flatMap((t) => (t.fn ? [t.fn] : [])))].map((key) => functionOf(key)!);
 }
@@ -758,8 +758,8 @@ export function placeFromText(project: DdProject, text: string, here: ChatPlace 
   const owed = targets.some((t) => t.owed) ? owedHere(project, here) : undefined;
   if (targets.some((t) => t.owed) && !owed) return null;
   const named = targets.map((t) => (t.owed ? owed! : t.summary ? (here.department ? { department: here.department } : { pane: 'overview' as const }) : t));
-  // "Commercial & Operations" is a department and "Commercial › Operations" one of its functions, and with the sign
-  // between them gone the two are the same words. The sign says which was meant: a path names the function.
+  // A department's name and a path to one of its functions can be the same words once the sign between them is gone.
+  // The sign says which was meant: a path names the function.
   const path = /[›>/]/.test(text);
   const both = named.some((t) => t.department && !t.fn) && named.some((t) => t.fn);
   const resolved = both ? named.filter((t) => (path ? Boolean(t.fn) : !t.fn)) : named;

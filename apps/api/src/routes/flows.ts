@@ -11,6 +11,7 @@ import {
   type CredentialKind,
   type Flow,
   type FlowNodeKind,
+  soleFirm,
 } from '@realytica/shared';
 import { allDescriptors, allRoutes } from '@realytica/agents';
 import { store } from '../store';
@@ -285,9 +286,9 @@ flowsRouter.post('/:flowId/run', needs('write'), async (req, res) => {
     return;
   }
 
-  const bootstrap = store.data.tenants?.[0]?.id;
+  const sole = soleFirm(store.data.tenants);
   const found = (store.data.projects ?? []).find((p) => p.id === parsed.data.projectId);
-  if (!found || (found.tenantId ?? bootstrap) !== me.tenantId) {
+  if (!found || (found.tenantId ?? sole) !== me.tenantId) {
     res.status(404).json({ error: 'Project not found' });
     return;
   }

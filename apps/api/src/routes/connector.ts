@@ -40,6 +40,7 @@ import {
   type ConnectorKind,
   type DdProject,
   type ProjectConnector,
+  soleFirm,
 } from '@realytica/shared';
 import { needs, principalOf } from '../auth/middleware';
 import { workspaceOnly } from '../auth/project-guard';
@@ -136,8 +137,8 @@ connectorRouter.put('/', async (req, res) => {
     return;
   }
   const mine = principalOf(req).tenantId;
-  const bootstrap = store.data.tenants?.[0]?.id;
-  if ((store.data.projects ?? []).some((held) => held.connector?.folderId === folderId && (held.tenantId ?? bootstrap) !== mine)) {
+  const sole = soleFirm(store.data.tenants);
+  if ((store.data.projects ?? []).some((held) => held.connector?.folderId === folderId && (held.tenantId ?? sole) !== mine)) {
     res.status(400).json({ error: `Share the folder with ${provider.address()} first, as a viewer.` });
     return;
   }

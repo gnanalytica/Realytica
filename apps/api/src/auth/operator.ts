@@ -45,6 +45,16 @@ export function isOperator(me: Principal): boolean {
   return tenants.length <= 1 && me.role === 'owner';
 }
 
+/**
+ * Whether this person is named in `REALYTICA_OPERATORS`. Adding a firm to
+ * the deployment needs this and nothing less: the owner of the only
+ * workspace stops being an operator the moment a second one exists, so that
+ * fallback cannot be what lets one be made.
+ */
+export function isNamedOperator(me: Principal): boolean {
+  return operatorEmails().some((email) => sameEmail(email, me.email));
+}
+
 /** Why the refusal, in words a person can act on. */
 export function whyNotOperator(): string {
   return operatorEmails().length > 0

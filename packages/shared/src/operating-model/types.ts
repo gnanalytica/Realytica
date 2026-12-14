@@ -698,7 +698,16 @@ export type FieldOrigin =
    * with the message's turn and the chat it was said in. It waits as any
    * offered value waits, and stands only once somebody who decides accepts it.
    */
-  | { kind: 'chat'; by: string; quote: string; turnId: string; sessionId?: string; at: string };
+  | {
+      kind: 'chat';
+      by: string;
+      quote: string;
+      turnId: string;
+      sessionId?: string;
+      at: string;
+      /** Where it was said, when not in Realytica's own chat: `whatsapp` is a message to Field Companion. */
+      via?: 'whatsapp';
+    };
 
 /** A value or a card's source where it is a person's own words in the chat. */
 export type ChatSaid = Extract<FieldOrigin, { kind: 'chat' }>;
@@ -2833,8 +2842,9 @@ export interface ProjectRequest {
   answeredAt?: string;
   /** The checklist lines one request covers, when it was raised from a checklist: everything one party owes. */
   checklistItemIds?: string[];
-  /** Where it was last sent, when it left the firm by email or WhatsApp (`outside-replies.ts`). */
+  /** Where it was last sent, when it left the firm by email (`outside-replies.ts`). */
   recipientEmail?: string;
+  /** Where one sent on WhatsApp, before requests went by email only, was last sent. Kept as it was. */
   recipientPhone?: string;
   /** Each sending of it to the outside party, with the reference a reply names it by. */
   dispatches?: import('./outside-replies').RequestDispatch[];

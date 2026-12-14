@@ -406,8 +406,8 @@ export const DEPARTMENTS: readonly DepartmentDefinition[] = [
   {
     key: 'commercial',
     label: 'Commercial & Operations',
-    purpose: 'Selling or leasing the units, handing them over, and running the property.',
-    professions: ['Head of Sales', 'Leasing Broker', 'Property Manager', 'Facility Manager'],
+    purpose: 'Selling or leasing the units and handing them over.',
+    professions: ['Head of Sales', 'Leasing Broker'],
     status: 'coming_soon',
     workstreams: [
       ws('commercial', 'market', 'Market & pricing', 'The micro-market, comparables and the price list.', 'coming_soon', ['Registered Valuer'], ['pre_development', 'design_tender', 'construction'], [['pre_development', 'Market and pricing benchmark']]),
@@ -415,7 +415,6 @@ export const DEPARTMENTS: readonly DepartmentDefinition[] = [
       ws('commercial', 'inventory', 'Sales & leasing inventory', 'Every unit and where it stands.', 'coming_soon', [], ['design_tender', 'construction', 'operations'], [['construction', 'Inventory status']]),
       ws('commercial', 'buyers', 'Buyers & collections', 'Bookings, demands and what has been collected.', 'coming_soon', ['Chartered Accountant'], ['construction', 'operations'], [['construction', 'Collections ageing']]),
       ws('commercial', 'handover', 'Handover & defects', 'Walkthroughs, handover and the defect liability period.', 'coming_soon', [], ['construction', 'operations'], [['operations', 'Handover and defect log']]),
-      ws('commercial', 'operations', 'Property management', 'Running the finished property: maintenance, tenants and condition.', 'coming_soon', ['Facility Manager'], ['operations'], [['operations', 'Condition and maintenance report']]),
     ],
   },
 ];
@@ -528,7 +527,6 @@ export const FUNCTION_SHORT: Record<string, string> = {
   'commercial.inventory': 'Sales',
   'commercial.buyers': 'Collections',
   'commercial.handover': 'Handover',
-  'commercial.operations': 'Operations',
 };
 
 /** The key of the Design function: the design workstreams, together. */
@@ -692,8 +690,10 @@ const CHECK_WORKSTREAM: Record<string, string> = {
   'commercial_market.product_fit': 'commercial.market',
   'commercial_market.absorption': 'commercial.market',
   'commercial_market.location': 'commercial.market',
-  'condition_operations.survey': 'commercial.operations',
-  'condition_operations.maintenance': 'commercial.operations',
+  // Property management is no longer a function: running a finished property is left to other tools. Its two checks
+  // sit with Handover & defects, beside the warranties, so a check already made on a project still has a page.
+  'condition_operations.survey': 'commercial.handover',
+  'condition_operations.maintenance': 'commercial.handover',
   'condition_operations.warranties': 'commercial.handover',
 };
 

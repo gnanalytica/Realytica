@@ -1,14 +1,15 @@
-import type { DdProject, OutsideChannel, TrayItem } from '@realytica/shared';
+import type { DdProject, TrayItem } from '@realytica/shared';
 import { fetchWithAuth, request } from './api';
 
-/** Whether a channel is set up on this deployment, and the settings still missing. */
+/** Whether email is set up on this deployment, and the settings still missing. */
 export interface ChannelStatus {
   send: boolean;
   receive: boolean;
   missing: string[];
 }
 
-export type OutsideStatus = Record<OutsideChannel, ChannelStatus>;
+/** Requests leave by email only: WhatsApp is Field Companion's. */
+export type OutsideStatus = { email: ChannelStatus };
 
 let statusOnce: Promise<OutsideStatus> | undefined;
 
@@ -24,14 +25,14 @@ export async function saveFile(path: string, fileName: string): Promise<void> {
   URL.revokeObjectURL(url);
 }
 
-/** Requests that leave the firm by email or WhatsApp, their replies, and the tray of what could not be placed. */
+/** Requests that leave the firm by email, their replies, and the tray of what could not be placed. */
 export const outsideApi = {
   /** Asked once a page load: it is a fact of the deployment. */
   status: (): Promise<OutsideStatus> => (statusOnce ??= request<OutsideStatus>('/outside/status').catch((err) => {
     statusOnce = undefined;
     throw err;
   })),
-  send: (projectId: string, requestId: string, body: { channel: OutsideChannel; to: string }) =>
+  send: (projectId: string, requestId: string, body: { channel: 'email'; to: string }) =>
     request<{ project: DdProject }>(`/outside/projects/${projectId}/requests/${requestId}/send`, { method: 'POST', body: JSON.stringify(body) }),
   confirm: (projectId: string, requestId: string, replyId: string) =>
     request<{ project: DdProject }>(`/outside/projects/${projectId}/requests/${requestId}/replies/${replyId}/confirm`, { method: 'POST' }),

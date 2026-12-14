@@ -108,6 +108,7 @@ import type {
 } from '@realytica/shared';
 import type { ChatAccepted, CheckFieldsShown, FirmFieldPack, LawRuleRowOffer } from '@realytica/shared';
 import { authHeader, renewToken, signOut } from './auth';
+import { FIRM_HEADER, FIRM_REFUSED_HEADER, activeFirm, forgetFirm } from './firm';
 import type { RevenueReadResult } from './revenue-run';
 
 const BASE = '/api';
@@ -140,7 +141,8 @@ export function setUnauthorisedHandler(fn: (() => void) | null): void {
 }
 
 async function headersFor(init?: RequestInit): Promise<Record<string, string>> {
-  const auth = await authHeader();
+  const firm = activeFirm();
+  const auth = { ...(await authHeader()), ...(firm ? { [FIRM_HEADER]: firm } : {}) };
   // FormData sets its own multipart boundary; naming a content type here would
   // break the upload.
   return init?.body instanceof FormData ? auth : { 'Content-Type': 'application/json', ...auth };
@@ -172,7 +174,12 @@ export async function fetchWithAuth(url: string, init?: RequestInit): Promise<Re
       headers: { ...(await headersFor(init)), ...(init?.headers as Record<string, string> | undefined) },
     });
 
-  const first = await send();
+  let first = await send();
+  // The firm this browser remembered is not this person's (any more): forget it and ask again in their own first firm.
+  if (first.status === 403 && first.headers.get(FIRM_REFUSED_HEADER) && activeFirm()) {
+    forgetFirm();
+    first = await send();
+  }
   if (first.status !== 401) {
     noteStatus(first.status);
     return first;
@@ -414,10 +421,16 @@ export interface MembersResponse {
     role: WorkspaceRole;
     /** Runs the deployment, as opposed to a workspace in it. Edits the prompts. */
     operator: boolean;
+    /** Named in REALYTICA_OPERATORS: may add a firm, put people in one, and move a project between firms. */
+    runsDeployment?: boolean;
   };
+  /** Every firm this person is in; `tenant` is the one this request acted in. */
+  firms?: Array<{ id: string; name: string; role: WorkspaceRole }>;
   members: Array<{
     email: string;
     name?: string;
+    /** E.164, when somebody has set it. */
+    phone?: string;
     role: WorkspaceRole;
     signedIn: boolean;
     invitedBy?: string;
@@ -467,8 +480,11 @@ export interface FlowEnvelope {
 /** Who is on one project, and the staff who reach it without being named. */
 export interface ProjectPeopleResponse {
   people: Array<ProjectGrant & { name?: string; signedIn: boolean }>;
-  staff: Array<{ email: string; name?: string; role: WorkspaceRole }>;
+  staff: Array<{ email: string; name?: string; phone?: string; role: WorkspaceRole }>;
 }
+
+/** A person's phone as typed: the server reads it into E.164, and empty or null takes it off. */
+type PhoneWritten = { phone?: string | null };
 
 /**
  * What the prompt editor sends when saving.
@@ -521,15 +537,57 @@ export interface FirmFieldsShown {
   ruleRows?: LawRuleRowOffer[];
 }
 
+/** A firm on the deployment, as whoever runs it sees it (`/operator/firms`). */
+export interface OperatorFirm {
+  id: string;
+  name: string;
+  createdAt: string;
+  people: number;
+  projects: number;
+  members: Array<{ email: string; name?: string; role: WorkspaceRole; signedIn: boolean }>;
+  projectList: Array<{ id: string; name: string; reference: string }>;
+}
+
+/** What moving a project to another firm did. */
+export interface ProjectMoved {
+  project: { id: string; name: string; reference: string; firm: string };
+  from: string | null;
+  to: string;
+  grantsMoved: number;
+  addedAsCollaborators: string[];
+  phonesTakenOff: string[];
+  teamNotInFirm: string[];
+}
+
 export const api = {
   health: () => request<HealthResponse>('/health'),
 
+  operatorFirms: () => request<{ firms: OperatorFirm[] }>('/operator/firms'),
+
+  operatorAddFirm: (name: string, ownerEmail: string) =>
+    request<{ firm: OperatorFirm }>('/operator/firms', { method: 'POST', body: JSON.stringify({ name, ownerEmail }) }),
+
+  operatorAddPerson: (firmId: string, email: string, role: WorkspaceRole, phone?: string) =>
+    request<{ email: string; role: WorkspaceRole; added: boolean }>(`/operator/firms/${encodeURIComponent(firmId)}/people`, {
+      method: 'POST',
+      body: JSON.stringify({ email, role, ...(phone?.trim() ? { phone: phone.trim() } : {}) }),
+    }),
+
+  operatorMoveProject: (projectId: string, toFirm: string) =>
+    request<ProjectMoved>(`/operator/projects/${encodeURIComponent(projectId)}/move`, { method: 'POST', body: JSON.stringify({ toFirm }) }),
+
   members: () => request<MembersResponse>('/members'),
 
-  inviteMember: (email: string, role: WorkspaceRole) =>
-    request<{ email: string; role: WorkspaceRole }>('/members', {
+  inviteMember: (email: string, role: WorkspaceRole, phone?: string) =>
+    request<{ email: string; phone?: string; role: WorkspaceRole }>('/members', {
       method: 'POST',
-      body: JSON.stringify({ email, role }),
+      body: JSON.stringify({ email, role, ...(phone?.trim() ? { phone: phone.trim() } : {}) }),
+    }),
+
+  setMemberPhone: (email: string, phone: string | null) =>
+    request<{ email: string; phone?: string; role: WorkspaceRole }>(`/members/${encodeURIComponent(email)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ phone }),
     }),
 
   setMemberRole: (email: string, role: WorkspaceRole) =>
@@ -600,10 +658,10 @@ export const api = {
 
   projectPeople: (projectId: string) => request<ProjectPeopleResponse>(`/projects/${projectId}/people`),
 
-  addProjectPerson: (projectId: string, body: CreateProjectGrantInput) =>
+  addProjectPerson: (projectId: string, body: CreateProjectGrantInput & PhoneWritten) =>
     request<ProjectGrant>(`/projects/${projectId}/people`, { method: 'POST', body: JSON.stringify(body) }),
 
-  setProjectPersonReach: (projectId: string, grantId: string, body: Partial<CreateProjectGrantInput>) =>
+  setProjectPersonReach: (projectId: string, grantId: string, body: Partial<CreateProjectGrantInput> & PhoneWritten) =>
     request<ProjectGrant>(`/projects/${projectId}/people/${grantId}`, {
       method: 'PATCH',
       body: JSON.stringify(body),

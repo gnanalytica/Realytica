@@ -1,4 +1,5 @@
 import { readPref, writePref } from './prefs';
+import { forgetFirm } from './firm';
 
 /**
  * Holding the ID token, and knowing when it has run out.
@@ -122,6 +123,8 @@ export function signOut(): void {
   current = null;
   standingDown = true;
   writePref(TOKEN_KEY, '');
+  // The firm chosen is this person's; the next one to sign in here starts in their own.
+  forgetFirm();
   armRenewal(null);
   for (const listener of listeners) listener(null);
 }

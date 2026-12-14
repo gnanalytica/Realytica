@@ -655,6 +655,8 @@ export interface FieldSource {
   /** Whether a model's words were found on the page it named: `unverified` where they were not. */
   proof?: FactProof;
   address?: FieldAddress;
+  /** For a person's words: where they said them, when not in Realytica's own chat. */
+  via?: 'whatsapp';
 }
 
 export interface FieldView {
@@ -831,7 +833,7 @@ function sourceOf(project: DdProject, catalog: FieldCatalog, value: CheckFieldVa
   if (origin?.kind === 'person') return { kind: 'person', label: personSaid(project, value?.acceptedBy ?? value?.by) };
   if (origin?.kind === 'default') return { kind: 'default', label: origin.cite ?? '' };
   // Said in the chat: who said it, as the team names them, their words and the day.
-  if (origin?.kind === 'chat') return { kind: 'chat', label: personSaid(project, origin.by), quote: origin.quote, asOf: origin.at };
+  if (origin?.kind === 'chat') return { kind: 'chat', label: personSaid(project, origin.by), quote: origin.quote, asOf: origin.at, ...(origin.via ? { via: origin.via } : {}) };
   // A value saved before origins were kept: its paper, where it cites one.
   if (value?.sourceEvidenceId) {
     const row = project.evidence.find((e) => e.id === value.sourceEvidenceId);
@@ -2162,7 +2164,7 @@ export function chatValuesCarried(
             origin: offered.origin,
             ...(written ? { written } : {}),
             proposer: offered.proposedBy === 'parser' ? 'parser' : 'model',
-            said: { tag: offered.chat, by, message: message.text, at },
+            said: { tag: offered.chat, by, message: message.text, at, ...(offered.origin.kind === 'chat' && offered.origin.via ? { via: offered.origin.via } : {}) },
           });
         }
       }

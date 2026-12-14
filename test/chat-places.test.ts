@@ -76,9 +76,11 @@ describe('a sentence read as a place', () => {
         assert.equal(reading.open.pane, 'department');
       }
     }
-    // "Commercial & Operations" is the department. "Commercial › Operations" is its function of that word: the sign says which.
+    // "Commercial & Operations" is the department. It has no function called Operations any more (Property management
+    // is gone), so a path to one names none.
     assert.equal(went(placeFromText(p, 'open Commercial & Operations')).place.fn, undefined);
-    assert.equal(went(placeFromText(p, 'open Commercial › Operations')).place.fn, 'commercial.operations');
+    const path = placeFromText(p, 'open Commercial › Operations');
+    assert.ok(!JSON.stringify(path ?? null).includes('commercial.operations'));
     for (const said of ['Design', 'Design & Architecture', 'the Design function']) {
       const design = went(placeFromText(p, `open ${said}`));
       assert.deepEqual([design.place.department, design.place.fn], ['construction', 'design'], said);

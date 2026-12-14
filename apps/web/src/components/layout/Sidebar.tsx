@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { ChevronsLeft, ChevronsRight, BookOpen, CircleCheck, FolderTree, Home, Inbox, Info, Plug, Scale, SlidersHorizontal, Users, X } from 'lucide-react';
-import { workspacePlaces, type WorkspacePlaceKey } from '@realytica/shared';
+import { ChevronsLeft, ChevronsRight, BookOpen, Building2, CircleCheck, FolderTree, Home, Inbox, Info, Plug, Scale, SlidersHorizontal, Users, X } from 'lucide-react';
+import { WORKSPACE_ROLE_LABEL, workspacePlaces, type WorkspacePlaceKey } from '@realytica/shared';
 import { cn } from '../ui/kit';
 import { DESKTOP_QUERY, useMediaQuery } from '../../lib/useMediaQuery';
-import { useMe } from '../../lib/useMe';
+import { useMe, type Me } from '../../lib/useMe';
+import { switchFirm } from '../../lib/firm';
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -129,6 +130,8 @@ export default function Sidebar({ collapsed: preferred, forceCollapsed = false, 
   // Until the server has said who this is, only what everybody is shown is listed.
   const me = useMe();
   const items: NavItem[] = workspacePlaces(me?.role).map((place) => ({ to: place.to, label: place.label, icon: PLACE_ICON[place.key], end: false, group: place.group, ...(ALSO[place.key] ? { also: ALSO[place.key] } : {}) }));
+  // Whoever runs the deployment sees its firms; nobody else is shown the page, and the API answers them 404.
+  if (me?.runsDeployment) items.push({ to: '/operator', label: 'Firms', icon: Building2, end: false, group: 'more' });
   /*
    * Escape closes it, and the page behind it stops scrolling while it is
    * open. A drawer without either is one a keyboard user cannot dismiss and
@@ -214,6 +217,8 @@ export default function Sidebar({ collapsed: preferred, forceCollapsed = false, 
           — so it has nothing to scroll and can let them out. Expanded, the
           labels are already visible and scrolling matters more.
         */}
+        {me && me.firms.length > 1 ? <FirmSwitcher me={me} collapsed={collapsed} /> : null}
+
         <nav className={cn('flex-1 space-y-0.5 px-2 py-3', collapsed ? 'overflow-y-auto lg:overflow-visible' : 'overflow-y-auto')}>
           <NavGroup items={items.filter((item) => item.group === 'work')} collapsed={collapsed} />
           <NavGroup items={items.filter((item) => item.group === 'more')} collapsed={collapsed} heading="More" />
@@ -247,5 +252,34 @@ export default function Sidebar({ collapsed: preferred, forceCollapsed = false, 
         </div>
       </aside>
     </>
+  );
+}
+
+/**
+ * Which firm the app is acting in, for a person in more than one. Shown to
+ * nobody else. Choosing another starts the app again in it, so nothing of
+ * the firm left behind stays on screen.
+ */
+function FirmSwitcher({ me, collapsed }: { me: Me; collapsed: boolean }) {
+  return (
+    <div className={cn('border-b border-hairline px-3 py-2', collapsed && 'lg:hidden')}>
+      <label htmlFor="firm-switcher" className="mb-1 block text-mini font-medium text-ink-muted">
+        Firm
+      </label>
+      <select
+        id="firm-switcher"
+        value={me.tenantId}
+        onChange={(e) => {
+          if (e.target.value !== me.tenantId) switchFirm(e.target.value);
+        }}
+        className="w-full rounded-md border border-hairline bg-surface px-2 py-1.5 text-[13px] text-ink coarse:min-h-11"
+      >
+        {me.firms.map((firm) => (
+          <option key={firm.id} value={firm.id}>
+            {firm.name} · {WORKSPACE_ROLE_LABEL[firm.role]}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }

@@ -14,7 +14,7 @@
  * instance reaches the others without a deploy.
  */
 
-import { EMPTY_FIRM_FIELDS, firmFieldsHeld, firmRuleRows, installFirmFields, installFirmRuleRows, type FirmFieldPack, type LawRuleRowOffer } from '@realytica/shared';
+import { EMPTY_FIRM_FIELDS, firmFieldsHeld, firmRuleRows, installFirmFields, installFirmRuleRows, type FirmFieldPack, type LawRuleRowOffer, soleFirm } from '@realytica/shared';
 import type { NextFunction, Request, Response } from 'express';
 import { loadLawWatch } from './law-watch';
 import { storageAdapter } from './storage';
@@ -38,10 +38,10 @@ export async function loadFirmFields(tenantId: string): Promise<FirmFieldPack> {
   }
 }
 
-/** Puts a firm's pack in force for its projects on this instance. A project that names no firm is the first firm's. */
+/** Puts a firm's pack in force for its projects on this instance. A project that names no firm is the only firm's, where there is one. */
 function install(tenantId: string, pack: FirmFieldPack): void {
   installFirmFields(tenantId, pack);
-  if (store.data.tenants?.[0]?.id === tenantId) installFirmFields(undefined, pack);
+  if (soleFirm(store.data.tenants) === tenantId) installFirmFields(undefined, pack);
   read.set(tenantId, Date.now());
 }
 
@@ -58,7 +58,7 @@ export async function saveFirmFields(tenantId: string, pack: FirmFieldPack): Pro
 export function installLawRuleRows(tenantId: string, offers: readonly LawRuleRowOffer[] | undefined): void {
   const rows = firmRuleRows(offers);
   installFirmRuleRows(tenantId, rows);
-  if (store.data.tenants?.[0]?.id === tenantId) installFirmRuleRows(undefined, rows);
+  if (soleFirm(store.data.tenants) === tenantId) installFirmRuleRows(undefined, rows);
 }
 
 /** Makes sure the firm's pack and its rule rows are in force here, reading them again where they were last read a while ago. */

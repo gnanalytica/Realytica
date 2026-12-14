@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { portfolioView, reachesEveryProject } from '@realytica/shared';
+import { portfolioView, reachesEveryProject, soleFirm } from '@realytica/shared';
 import { store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
 import { liveGrant, projectFor } from '../auth/access';
@@ -15,8 +15,8 @@ export const portfolioRouter = Router();
 
 portfolioRouter.get('/', needs('read'), (req, res) => {
   const me = principalOf(req);
-  const bootstrap = store.data.tenants?.[0]?.id;
-  const mine = (store.data.projects ?? []).filter((p) => (p.tenantId ?? bootstrap) === me.tenantId);
+  const sole = soleFirm(store.data.tenants);
+  const mine = (store.data.projects ?? []).filter((p) => (p.tenantId ?? sole) === me.tenantId);
   const reachable = reachesEveryProject(me.role)
     ? mine
     : mine.filter((p) => liveGrant(me.tenantId, p.id, me.email));

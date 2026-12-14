@@ -7,6 +7,7 @@ import {
   type FlowNode,
   type TriggerNodeConfig,
   type TriggerOn,
+  soleFirm,
 } from '@realytica/shared';
 import { automationsEnabled } from './enabled';
 import { store } from '../store';
@@ -175,8 +176,8 @@ export function fireAndForget(on: TriggerOn, event: FlowEvent): void {
  */
 function projectsForSchedule(flow: Flow, tenantId: string): { projects: DdProject[]; overflowed: boolean } {
   const config = triggerOf(flow)?.config;
-  const bootstrap = store.data.tenants?.[0]?.id;
-  const inWorkspace = (store.data.projects ?? []).filter((p) => (p.tenantId ?? bootstrap) === tenantId);
+  const sole = soleFirm(store.data.tenants);
+  const inWorkspace = (store.data.projects ?? []).filter((p) => (p.tenantId ?? sole) === tenantId);
 
   if (config?.scope === 'named') {
     const named = inWorkspace.find((p) => p.id === config.projectId);

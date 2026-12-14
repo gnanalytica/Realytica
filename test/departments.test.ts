@@ -27,6 +27,7 @@ import {
   buildProjectGraph,
   certifiedReadout,
   changeStage,
+  chatPlaceLabel,
   constructionGate,
   createEngagement,
   createProject,
@@ -57,6 +58,7 @@ import {
   validateProjectGraph,
   withDepartment,
   workstreamChecks,
+  workstreamDefinition,
   workstreamOfCheck,
   type DdProject,
 } from '@realytica/shared';
@@ -374,5 +376,37 @@ describe('the graph', () => {
       const impact = graphImpact(graph, `${p.id}::ws::${fn}`)!;
       assert.deepEqual(impact.people.map((x) => [x.node.label, x.role]), [['Project manager', 'leads']], `${fn} is answered for by Engineering’s own lead alone`);
     }
+  });
+});
+
+describe('Property management, no longer a function', () => {
+  it('is on no menu and in no department', () => {
+    assert.equal(workstreamDefinition('commercial.operations'), undefined);
+    assert.ok(!WORKSTREAMS.some((w) => w.key === 'commercial.operations'));
+    assert.ok(!menuFunctions('commercial').some((fn) => fn.key === 'commercial.operations'));
+    assert.ok(!JSON.stringify(DEPARTMENTS).includes('Property management'));
+  });
+
+  it('leaves its two checks a page, beside the warranties under Handover & defects', () => {
+    for (const id of ['condition_operations.survey', 'condition_operations.maintenance', 'condition_operations.warranties']) {
+      assert.equal(workstreamOfCheck(id), 'commercial.handover', id);
+    }
+  });
+
+  it('loads a project whose papers were filed under it, and files them by what they are', () => {
+    const p = createProject({ name: 'Old tower', type: 'commercial', location: 'Lake Road', city: 'Kadamba' }, 'RYT-PM1');
+    const paper = addEvidence(p, { title: 'Condition survey 2025', kind: 'document', status: 'received' }, 'dev@builders.example');
+    // As stored by a version that had the function.
+    (paper as { workstream?: string }).workstream = 'commercial.operations';
+    const read = JSON.parse(JSON.stringify(p)) as typeof p;
+    const held = read.evidence.find((row) => row.id === paper.id)!;
+    assert.notEqual(documentWorkstream(read, held), 'commercial.operations');
+    assert.doesNotThrow(() => buildProjectGraph(read));
+  });
+
+  it('names a place kept as it, a chat turn or a link, without the function', () => {
+    const label = chatPlaceLabel({ pane: 'workstream', fn: 'commercial.operations' });
+    assert.equal(typeof label, 'string');
+    assert.ok(!label.includes('Property management'));
   });
 });

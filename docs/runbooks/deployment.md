@@ -217,7 +217,8 @@ REALYTICA_MODEL_TRANSCRIPTION=...    # puts a voice note into words; needs a gat
 REALYTICA_AGENT_WEB_SEARCH=1     # lets research and explorer reach the web
 REALYTICA_AGENTS_DISABLED=1      # turns the agent layer off entirely
 REALYTICA_AUTOMATIONS=on         # mounts /api/flows and lets saved flows fire. Off by default; the web app has no screen for flows.
-REALYTICA_CREDENTIAL_KEY=...     # with automations or webhooks: 32 bytes, hex or base64 (openssl rand -base64 32), to seal stored credentials and webhook signing secrets
+REALYTICA_CREDENTIAL_KEY=...     # with automations, webhooks or Field Companion: 32 bytes, hex or base64 (openssl rand -base64 32), to seal stored credentials, webhook signing secrets and the Field Companion link
+FIELD_COMPANION_URL=https://...  # no prefix: where Field Companion is, so a firm can link to it under Integrations
 REALYTICA_FLOW_ALLOW_HOSTS=...   # with automations: private hosts a flow's http step may reach, comma-separated
 REALYTICA_OCR_PAGES_AT_ONCE=2    # OCR workers at once, 1 to 8; unset, one a processor and at most three
 
@@ -388,19 +389,14 @@ settings are given. Names are prefixed `REALYTICA_` except the two marked.
 | `CRON_SECRET` (existing; no prefix) | Lets Vercel call the three timed routes | No timer runs: no daily alerts, no notice mail except on a later save, no folder read except "Sync now", no report day, no webhook retry, no law watch, no daily review | `openssl rand -hex 24`, set in Vercel for Production |
 | `REALYTICA_API_KEY`, `REALYTICA_BASE_URL` (existing) | The model: the daily review, the law watch's proposed summary and actions, naming a template's unread blanks, answering in the question's language | The daily review does not run and its page says so; a law change is shown with its lines and no proposal; template blanks are read by rule alone; the chat answers by rule, in English | Section 3 above |
 | `REALYTICA_FLOW_ALLOW_HOSTS` (existing) | Private hosts the law watch's reader may reach, beside a flow's | A watched page on a host inside the deployment's network is refused | Your own host names |
-| `REALYTICA_CREDENTIAL_KEY` (existing) | Seals webhook signing secrets, beside flow credentials | No webhook endpoint can be registered: the Integrations page says "Webhooks are off" and names the variable. API keys work without it | `openssl rand -base64 32` |
+| `REALYTICA_CREDENTIAL_KEY` (existing) | Seals webhook signing secrets and the Field Companion link's secret, beside flow credentials | No webhook endpoint can be registered and no firm can link to Field Companion: the Integrations page says so and names the variable. API keys work without it | `openssl rand -base64 32` |
+| `FIELD_COMPANION_URL` (new; no prefix) | Where Field Companion is: linking a firm, the snapshot of its projects and people, notices on WhatsApp, unlinking. `https`, or `http` on `localhost` only | The Field Companion card says it is not set up and no firm can link; nothing is sent | Field Companion's own address |
 | `REALYTICA_RATE_LIMIT_KEY` (new) | Requests a minute for one API key under `/api/v1`, per instance | 120 | A number of your choosing |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` (new; no prefix) | Reads the Google Drive folders projects are connected to | The Connect a folder dialog says "The firm has not set this up.", connecting and syncing answer 503, the timed job answers `notSetUp: 1`, and Google is never called | Google Cloud › IAM › Service accounts › Keys, as the JSON file or base64 of it, on a Cloud project with the Drive API enabled |
-| `REALYTICA_OUTSIDE_SECRET` (new) | Signs the reference carried by every request sent to an outside party | Nothing is sent on either channel and no inbound message is accepted: the webhooks answer 503 | `openssl rand -hex 32` |
+| `REALYTICA_OUTSIDE_SECRET` (new) | Signs the reference carried by every request sent to an outside party | Nothing is sent and no inbound mail is accepted: the webhook answers 503 | `openssl rand -hex 32` |
 | `REALYTICA_INBOUND_EMAIL_DOMAIN` (new) | The domain Resend receives mail for; the reply address is `reply-<reference>@` this domain | Email send answers 409 naming the variable and the Send dialog says "Email is not set up on this deployment." | Resend › Receiving: its `<id>.resend.app`, or your own domain with MX set |
 | `REALYTICA_RESEND_WEBHOOK_SECRET` (new) | Checks the signature on `POST /api/outside/hooks/resend` | That route answers 503 and no reply by email is taken in | The `whsec_` signing secret of the Resend webhook subscribed to `email.received` |
 | `REALYTICA_REQUEST_FROM` (new) | The From of request emails | `REALYTICA_ALERT_FROM`, then `Realytica <requests@INBOUND_EMAIL_DOMAIN>` | An address on a domain verified in Resend |
-| `REALYTICA_WHATSAPP_ACCESS_TOKEN`, `REALYTICA_WHATSAPP_PHONE_NUMBER_ID` (new) | Send the WhatsApp template and download a reply's media | WhatsApp send answers 409 and says it is not set up | Meta App Dashboard › WhatsApp › API Setup |
-| `REALYTICA_WHATSAPP_TEMPLATE` (new) | The name of an approved template with four positional body values, in order: project name, what is asked for, needed-by date, reference | WhatsApp does not send | Created and approved in Meta's WhatsApp Manager first |
-| `REALYTICA_WHATSAPP_TEMPLATE_LANGUAGE` (new) | The template's language code | `en` | As the template was created |
-| `REALYTICA_WHATSAPP_APP_SECRET` (new) | Checks `X-Hub-Signature-256` on `POST /api/outside/hooks/whatsapp` | That route answers 503 and no reply by WhatsApp is taken in | Meta App Dashboard › App settings › Basic |
-| `REALYTICA_WHATSAPP_VERIFY_TOKEN` (new) | Answers Meta's GET handshake at `/api/outside/hooks/whatsapp` | The handshake answers 403, so Meta will not save the webhook | A string of your choosing, typed into Meta's webhook form as well |
-| `REALYTICA_WHATSAPP_GRAPH_VERSION` (new) | The Graph API version called | `v23.0` | Meta's changelog |
 
 **Email both ways.** In Resend, add an inbound domain and a webhook for
 `email.received` pointing at `https://<app>/api/outside/hooks/resend`; copy its
@@ -414,18 +410,20 @@ sort tray as "Sender could not be verified", and a person files it. Tell such
 a party to reply from a mailbox whose domain has DMARC, or expect to file
 their replies by hand.
 
-The tray is bounded. It holds 500 items for a firm and 20 from any one address
-or number; a message past a sender's 20 is answered as taken and dropped, not
+The tray is bounded. It holds 500 items for a firm and 20 from any one address; a message past a sender's 20 is answered as taken and dropped, not
 retried. A message that names no request, from a sender on no project of the
 firm, is kept as its words only, with its attachments named and not stored. When
-the tray is full the webhook answers 500, so Resend and Meta send the message
+the tray is full the webhook answers 500, so Resend sends the message
 again later; clear the tray and it arrives. One request holds five replies
 nobody has looked at; a sixth goes to the tray.
 
-**WhatsApp.** In Meta's App Dashboard, set the WhatsApp webhook callback to
-`https://<app>/api/outside/hooks/whatsapp` with the verify token, subscribe to
-`messages`, and create a template with four body values (project, what is
-asked, needed by, reference).
+**WhatsApp.** Realytica does not send or take in WhatsApp: that is Field
+Companion's, linked per firm (see [docs/integrations.md](../integrations.md)).
+The `REALYTICA_WHATSAPP_*` settings are read by nothing and can be removed
+from the deployment; a request sent on WhatsApp before stays on its project,
+read as sent by WhatsApp. Remove the webhook pointing at
+`/api/outside/hooks/whatsapp` in Meta's App Dashboard: that address now
+answers 401.
 
 **Google Drive.** Create a service account, enable the Drive API on its Cloud
 project, and set the key. A project's owner then shares a folder with the
@@ -443,10 +441,9 @@ firm a service account of its own, so that a folder shared with one firm's
 address cannot be read for another. The code has no setting for that yet: it is
 a change to `apps/api/src/connectors/google-drive.ts`, which reads the one key.
 
-None of these has been run against the live service: Resend's inbound mail,
-Meta's Cloud API and Google Drive are each tested against a stand-in. After
-setting one up, try it once by hand: send one request by each channel and
-reply to it, connect one folder and press "Sync now", and send one Test
+None of these has been run against the live service: Resend's inbound mail
+and Google Drive are each tested against a stand-in. After setting one up, try
+it once by hand: send one request by email and reply to it, connect one folder and press "Sync now", and send one Test
 delivery from the Integrations page. Preview and production share one store,
 so deploy a build that has these parts to production before using them on a
 preview against production data: an older production build would hand a

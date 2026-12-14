@@ -17,7 +17,7 @@ const ON = { send: true, receive: true, missing: [] };
 
 /** A deployment with nothing given to it, and one project. */
 function bare(): SetupFacts {
-  return { mail: false, channels: { email: OFF, whatsapp: OFF }, folders: { configured: false }, timer: false, model: false, law: [], projects: [{ id: 'prj_1', name: 'Canal Street block', reference: 'RYT-S1' }], names: NAMES };
+  return { mail: false, channels: { email: OFF }, folders: { configured: false }, timer: false, model: false, law: [], projects: [{ id: 'prj_1', name: 'Canal Street block', reference: 'RYT-S1' }], names: NAMES };
 }
 
 /** A deployment with everything given. */
@@ -25,7 +25,7 @@ function full(): SetupFacts {
   return {
     ...bare(),
     mail: true,
-    channels: { email: ON, whatsapp: ON },
+    channels: { email: ON },
     folders: { configured: true, address: 'reader@firm-drive.example' },
     timer: true,
     model: true,
@@ -46,7 +46,6 @@ describe('set up, row by row', () => {
     assert.deepEqual(shown.firm.map((held) => [held.key, held.standing]), [
       ['mail', 'not_set_up'],
       ['request_email', 'not_set_up'],
-      ['request_whatsapp', 'not_set_up'],
       ['folders', 'not_set_up'],
       ['timer', 'not_set_up'],
       ['model', 'not_set_up'],

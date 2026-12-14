@@ -33,6 +33,8 @@ export interface ChatSitting {
   continues?: string;
   /** The person whose chat this is, as the turns they caused are signed. */
   actor?: string;
+  /** Where the person said it, when not in Realytica's own chat: a value it suggests says so (`ChatSaid.via`). */
+  via?: 'whatsapp';
 }
 
 /**

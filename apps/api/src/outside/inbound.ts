@@ -39,18 +39,17 @@ import {
   confirmReply,
   dispatchByReference,
   foldAddress,
-  foldPhone,
   projectParties,
   reachesEveryProject,
   recordAuditEvent,
   recordReply,
   type ChatIngestFile,
   type DdProject,
-  type OutsideChannel,
   type ReplyAttachment,
   type ReplySkipped,
   type TrayItem,
   type TrayReason,
+  soleFirm,
 } from '@realytica/shared';
 import { grantsForProject } from '../auth/access';
 import { keepPageTexts } from '../documents/page-text';
@@ -58,15 +57,15 @@ import { readOntoRegister, type RegisterUpload } from '../documents/register-rea
 import { storageAdapter } from '../storage';
 import { documentKey } from '../storage/types';
 import { store } from '../store';
-import { quotedReference, referenceHolds, referenceTarget } from './config';
+import { referenceHolds, referenceTarget } from './config';
 import { TooLarge, type ProviderFile } from './providers';
 
-/** A message from outside, as either provider's webhook hands it over. */
+/** A message from outside, as the mail provider's webhook hands it over. Nothing comes in by WhatsApp: that is Field Companion's. */
 export interface InboundMessage {
-  channel: OutsideChannel;
+  channel: 'email';
   /** The provider's id for the delivery. */
   deliveryId: string;
-  /** An email address, or a phone number's digits. */
+  /** An email address. */
   from: string;
   fromName?: string;
   receivedAt: string;
@@ -74,8 +73,6 @@ export interface InboundMessage {
   text?: string;
   /** Everything in it shaped like a reference, the likeliest first. */
   references: string[];
-  /** The id of a message of ours this one quotes, on WhatsApp. */
-  quotedProviderId?: string;
   /** True only where the provider vouches that the sender is who the message claims. */
   verified: boolean;
   files: ProviderFile[];
@@ -248,11 +245,10 @@ async function fileOnRegister(project: DdProject, papers: readonly Taken[], sour
 /* Where a message goes                                                  */
 /* ==================================================================== */
 
-const tenantOf = (project: DdProject): string | undefined => project.tenantId ?? store.data.tenants?.[0]?.id;
+const tenantOf = (project: DdProject): string | undefined => project.tenantId ?? soleFirm(store.data.tenants);
 
 /** Whether a message is from where a request was sent, or from one of the firm's own people: who may answer it. Being a party to the project is not enough: one party is not let answer for another. */
 function sentTo(project: DdProject, to: string, message: InboundMessage): boolean {
-  if (message.channel === 'whatsapp') return Boolean(foldPhone(message.from)) && foldPhone(message.from) === foldPhone(to);
   const from = foldAddress(message.from);
   if (!from) return false;
   if (from === foldAddress(to)) return true;
@@ -264,7 +260,6 @@ function sentTo(project: DdProject, to: string, message: InboundMessage): boolea
 /** Whether a project knows this sender: a party a request went to, its team, the firm's own people, or somebody working from a grant on it. */
 function knownSender(project: DdProject, message: InboundMessage): boolean {
   const parties = projectParties(project);
-  if (message.channel === 'whatsapp') return parties.phones.has(foldPhone(message.from));
   const from = foldAddress(message.from);
   if (!from) return false;
   if (parties.emails.has(from)) return true;
@@ -281,16 +276,17 @@ async function place(message: InboundMessage): Promise<Placed> {
   await store.syncIndex().catch(() => undefined);
   // Where no project is named, the tray is the firm's only where this deployment has one firm: it cannot be said whose it is among several.
   const sole = (store.data.tenants ?? []).length === 1 ? store.data.tenants![0]!.id : undefined;
-  let reference = message.references.find(referenceHolds);
-  if (!reference && message.quotedProviderId) reference = await quotedReference(message.quotedProviderId);
+  const reference = message.references.find(referenceHolds);
   if (!reference) return { tray: { tenantId: sole, reason: message.references.length ? 'unknown_reference' : 'no_reference' } };
   const target = await referenceTarget(reference);
   if (!target) return { tray: { tenantId: sole, reason: 'unknown_reference' } };
   await store.syncProject(target.projectId, { force: true });
   const project = store.data.projects?.find((held) => held.id === target.projectId);
-  const found = project && tenantOf(project) === target.tenantId ? dispatchByReference(project, reference) : undefined;
-  if (!project || !found || found.request.id !== target.requestId) return { tray: { tenantId: target.tenantId, reason: 'unknown_reference' } };
-  const hint = { tenantId: target.tenantId, projectId: project.id, requestId: found.request.id };
+  // The firm the project is in now: one moved to another firm (`routes/operator.ts`) takes its requests' replies with it, and its old firm is shown none.
+  const firm = project ? tenantOf(project) ?? target.tenantId : target.tenantId;
+  const found = project ? dispatchByReference(project, reference) : undefined;
+  if (!project || !found || found.request.id !== target.requestId) return { tray: { tenantId: firm, reason: 'unknown_reference' } };
+  const hint = { tenantId: firm, projectId: project.id, requestId: found.request.id };
   if (found.dispatch.expiresAt < message.receivedAt) return { tray: { ...hint, reason: 'expired' } };
   if (found.request.status !== 'sent') return { tray: { ...hint, reason: 'closed' } };
   if (!message.verified) return { tray: { ...hint, reason: 'unverified_sender' } };

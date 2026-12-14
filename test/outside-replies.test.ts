@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
+  OUTSIDE_CHANNEL_LABEL,
   OUTSIDE_LIMITS,
   REQUEST_REPLIED_LABEL,
   addChecklistItems,
@@ -33,6 +34,8 @@ import {
   checklistLinesReplied,
   checklistSheet,
   createProject,
+  recordDispatch,
+  recordReply,
   requestStanding,
   setTeamMember,
   type DdProject,
@@ -45,10 +48,7 @@ const JWKS_URL = 'https://example.test/jwks-outside';
 const ISSUER = 'https://securetoken.google.com/realytica-outside';
 const AUDIENCE = 'realytica-outside';
 const WEBHOOK_SECRET = `whsec_${Buffer.from('a webhook secret of some length').toString('base64')}`;
-const APP_SECRET = 'an-app-secret-for-the-test';
-const VERIFY_TOKEN = 'a-verify-token-for-the-test';
 const PARTY = 'geotech@consultants.example';
-const PARTY_PHONE = '+91 90000 00001';
 const LINK = 'https://files.elsewhere.example/soil-report.pdf';
 
 const ENV: Record<string, string> = {
@@ -61,11 +61,6 @@ const ENV: Record<string, string> = {
   REALYTICA_INBOUND_EMAIL_DOMAIN: 'in.builders.example',
   REALYTICA_RESEND_WEBHOOK_SECRET: WEBHOOK_SECRET,
   REALYTICA_REQUEST_FROM: 'Project office <requests@builders.example>',
-  REALYTICA_WHATSAPP_ACCESS_TOKEN: 'wa_test_token',
-  REALYTICA_WHATSAPP_PHONE_NUMBER_ID: '100200300',
-  REALYTICA_WHATSAPP_TEMPLATE: 'paper_request',
-  REALYTICA_WHATSAPP_APP_SECRET: APP_SECRET,
-  REALYTICA_WHATSAPP_VERIFY_TOKEN: VERIFY_TOKEN,
 };
 
 const signer = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -91,7 +86,7 @@ let base: string;
 let dataDir: string;
 const realFetch = globalThis.fetch;
 
-/* ---- the stand-ins for Resend and Meta ---------------------------------- */
+/* ---- the stand-in for Resend --------------------------------------------- */
 
 interface FakeFile {
   filename: string;
@@ -109,9 +104,7 @@ interface FakeMail {
 }
 
 const mails = new Map<string, FakeMail>();
-const media = new Map<string, { bytes: Buffer; file_size?: number }>();
 let emailsSent: Array<Record<string, unknown>> = [];
-let whatsappSent: Array<Record<string, any>> = [];
 let downloads: string[] = [];
 let strays: string[] = [];
 let resendDown = false;
@@ -148,21 +141,7 @@ async function outside(url: string, init?: RequestInit): Promise<Response> {
     await whileDownloading?.(url);
     return new Response(file.bytes, { status: 200, headers: { 'content-length': String(file.claims ?? file.bytes.length) } });
   }
-  if (at.origin === 'https://graph.facebook.com') {
-    if (init?.method === 'POST' && at.pathname === '/v23.0/100200300/messages') {
-      whatsappSent.push(JSON.parse(String(init.body)) as Record<string, any>);
-      return jsonOf({ messaging_product: 'whatsapp', messages: [{ id: `wamid.SENT${whatsappSent.length}`, message_status: 'accepted' }] });
-    }
-    const held = media.get(at.pathname.replace('/v23.0/', ''));
-    if (held) return jsonOf({ url: `https://lookaside.fbsbx.com/media${at.pathname.replace('/v23.0', '')}`, mime_type: 'application/pdf', file_size: held.file_size ?? held.bytes.length });
-    return jsonOf({ error: 'not found' }, 404);
-  }
-  if (at.origin === 'https://lookaside.fbsbx.com') {
-    downloads.push(url);
-    const held = media.get(at.pathname.replace('/media/', ''));
-    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer wa_test_token', 'a paper on WhatsApp is downloaded with the token');
-    return held ? new Response(held.bytes, { status: 200 }) : new Response('gone', { status: 404 });
-  }
+  // Meta is never called: WhatsApp is Field Companion's. A call to it would be a stray.
   // Booting reads public reference shelves, which fail here as they do in every test. Anything else asked for is a stray.
   if (!/(^|\.)(ibbi\.gov\.in|opencity\.in|indiacode\.nic\.in|karnataka\.gov\.in|rics\.org|ipmsc\.org|icms-coalition\.org)$/.test(at.hostname)) strays.push(url);
   throw new Error(`this test has no network: ${url}`);
@@ -184,7 +163,7 @@ async function call(method: string, route: string, opts: { token?: string; body?
   return { status: res.status, body, headers: res.headers };
 }
 
-/* ---- webhooks, signed as each provider signs ----------------------------- */
+/* ---- the webhook, signed as Resend signs ---------------------------------- */
 
 let deliveries = 0;
 
@@ -195,48 +174,6 @@ async function emailArrives(emailId: string, mail: { from: string; to: string[];
   const timestamp = String(as.timestamp ?? Math.floor(Date.now() / 1000));
   const signature = as.signature ?? `v1,${createHmac('sha256', Buffer.from(WEBHOOK_SECRET.slice(6), 'base64')).update(`${id}.${timestamp}.${raw}`).digest('base64')}`;
   const res = await realFetch(`${base}/api/outside/hooks/resend`, { method: 'POST', headers: { 'content-type': 'application/json', 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': signature }, body: raw });
-  return { status: res.status, body: await res.json() };
-}
-
-interface WaMessage {
-  id: string;
-  from: string;
-  type: 'text' | 'document' | 'image' | 'audio';
-  text?: string;
-  mediaId?: string;
-  filename?: string;
-  quotes?: string;
-}
-
-async function whatsappArrives(messages: WaMessage[], signature?: string): Promise<{ status: number; body: any }> {
-  const raw = JSON.stringify({
-    object: 'whatsapp_business_account',
-    entry: [
-      {
-        id: 'waba-1',
-        changes: [
-          {
-            field: 'messages',
-            value: {
-              messaging_product: 'whatsapp',
-              metadata: { display_phone_number: '15550000000', phone_number_id: '100200300' },
-              contacts: messages.map((m) => ({ wa_id: m.from, profile: { name: 'A site engineer' } })),
-              messages: messages.map((m) => ({
-                from: m.from,
-                id: m.id,
-                timestamp: String(Math.floor(Date.now() / 1000)),
-                type: m.type,
-                ...(m.type === 'text' ? { text: { body: m.text ?? '' } } : {}),
-                ...(m.type === 'document' ? { document: { id: m.mediaId, filename: m.filename, mime_type: 'application/pdf', ...(m.text ? { caption: m.text } : {}) } } : {}),
-                ...(m.quotes ? { context: { from: '15550000000', id: m.quotes } } : {}),
-              })),
-            },
-          },
-        ],
-      },
-    ],
-  });
-  const res = await realFetch(`${base}/api/outside/hooks/whatsapp`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': signature ?? `sha256=${createHmac('sha256', APP_SECRET).update(raw).digest('hex')}` }, body: raw });
   return { status: res.status, body: await res.json() };
 }
 
@@ -304,7 +241,7 @@ after(async () => {
 describe('sending a request outside the firm', () => {
   it('says which channels are set up, to the firm only', async () => {
     const status = await call('GET', '/api/outside/status', { token: owner() });
-    assert.deepEqual(status.body, { email: { send: true, receive: true, missing: [] }, whatsapp: { send: true, receive: true, missing: [] } });
+    assert.deepEqual(status.body, { email: { send: true, receive: true, missing: [] } });
     assert.equal((await call('GET', '/api/outside/status', { token: contractor() })).status, 404);
     assert.equal((await call('GET', '/api/outside/status')).status, 401);
   });
@@ -320,7 +257,7 @@ describe('sending a request outside the firm', () => {
     assert.equal((await requestNow(soil.id)).dispatches, undefined);
   });
 
-  it('refuses an address that is not one, and a channel it does not know', async () => {
+  it('refuses an address that is not one, and a channel it does not send by, WhatsApp included', async () => {
     assert.equal((await call('POST', `${at(soil)}/send`, { token: owner(), body: { channel: 'email', to: 'not an address' } })).status, 400);
     assert.equal((await call('POST', `${at(soil)}/send`, { token: owner(), body: { channel: 'fax', to: PARTY } })).status, 400);
     assert.equal((await call('POST', `${at(soil)}/send`, { token: owner(), body: { channel: 'whatsapp', to: '12' } })).status, 400);
@@ -608,95 +545,53 @@ describe('the tray', () => {
   });
 });
 
-describe('WhatsApp', () => {
+describe('WhatsApp, which is Field Companion’s and not this app’s', () => {
   let levels: ProjectRequest;
 
   before(async () => {
     const { store } = await import('../apps/api/src/store');
-    levels = addRequest(await stored(), { title: 'Plinth level certificate', recipient: 'Site engineer' }, 'dev@builders.example');
+    const held = await stored();
+    levels = addRequest(held, { title: 'Plinth level certificate', recipient: 'Site engineer' }, 'dev@builders.example');
+    // Sent on WhatsApp before requests went by email only, and answered there, as stored then.
+    recordDispatch(held, levels.id, { channel: 'whatsapp', to: '919800000001', at: '2026-11-01T09:00:00.000Z', by: 'dev@builders.example', reference: 'abcdefghijklmnop-abcdefghijklmnopqrst', expiresAt: '2027-01-30T09:00:00.000Z', providerId: 'wamid.OLD1' });
+    recordReply(held, levels.id, { channel: 'whatsapp', from: '919800000001', fromName: 'A site engineer', receivedAt: '2026-11-02T09:00:00.000Z', deliveryId: 'whatsapp:wamid.IN-OLD', text: 'Levels attached', attachments: [] });
+    held.updatedAt = new Date().toISOString();
     await store.save();
   });
 
-  it('answers Meta’s handshake with the challenge, for the token it registered and no other', async () => {
-    const good = await realFetch(`${base}/api/outside/hooks/whatsapp?hub.mode=subscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=1158201444`);
-    assert.equal(good.status, 200);
-    assert.equal(await good.text(), '1158201444');
-    assert.equal((await realFetch(`${base}/api/outside/hooks/whatsapp?hub.mode=subscribe&hub.verify_token=guess&hub.challenge=1`)).status, 403);
-    assert.equal((await realFetch(`${base}/api/outside/hooks/whatsapp?hub.mode=unsubscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=1`)).status, 403);
+  it('takes nothing in from Meta: the hooks are gone, and the address is like any other the app does not have', async () => {
+    // Ahead of sign-in nothing answers there any more, so a post from Meta meets sign-in, as any unknown address does.
+    assert.equal((await realFetch(`${base}/api/outside/hooks/whatsapp?hub.mode=subscribe&hub.verify_token=anything&hub.challenge=1`)).status, 401);
+    const post = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ object: 'whatsapp_business_account', entry: [] }) };
+    assert.equal((await realFetch(`${base}/api/outside/hooks/whatsapp`, post)).status, 401);
+    assert.equal((await realFetch(`${base}/api/outside/hooks/nothing-here`, post)).status, 401);
+    // Signed in, it is not found.
+    assert.equal((await call('POST', '/api/outside/hooks/whatsapp', { token: owner(), body: { object: 'whatsapp_business_account', entry: [] } })).status, 404);
   });
 
-  it('sends a request as the approved template, with the reference among its values', async () => {
-    assert.equal((await call('POST', `${at(levels)}/send`, { token: firmViewer(), body: { channel: 'whatsapp', to: PARTY_PHONE } })).status, 403);
-    const sent = await call('POST', `${at(levels)}/send`, { token: owner(), body: { channel: 'whatsapp', to: PARTY_PHONE } });
-    assert.equal(sent.status, 201, JSON.stringify(sent.body));
-    levels = await requestNow(levels.id);
-    const dispatch = levels.dispatches![0]!;
-    assert.equal(dispatch.to, '919000000001');
-    assert.equal(dispatch.providerId, 'wamid.SENT1');
-    const message = whatsappSent[0]!;
-    assert.equal(message.to, '919000000001');
-    assert.equal(message.type, 'template');
-    assert.equal(message.template.name, 'paper_request');
-    assert.deepEqual(message.template.components[0].parameters.map((held: { text: string }) => held.text), ['Lake Road offices', 'Plinth level certificate', 'as soon as you can', dispatch.reference]);
+  it('sends nothing on it, and says requests go by email', async () => {
+    const before = (await requestNow(levels.id)).dispatches!.length;
+    const refused = await call('POST', `${at(levels)}/send`, { token: owner(), body: { channel: 'whatsapp', to: '+91 98000 00001' } });
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.error, /email/);
+    assert.equal((await requestNow(levels.id)).dispatches!.length, before);
+    assert.deepEqual(strays, [], 'nothing was asked of Meta');
   });
 
-  it('refuses a post without Meta’s signature', async () => {
-    media.set('media-1', { bytes: Buffer.from('%PDF-1.4 plinth levels') });
-    const message: WaMessage = { id: 'wamid.IN1', from: '919000000001', type: 'document', mediaId: 'media-1', filename: 'plinth-levels.pdf', quotes: 'wamid.SENT1' };
-    assert.equal((await whatsappArrives([message], 'sha256=0000000000000000000000000000000000000000000000000000000000000000')).status, 401);
-    assert.equal((await whatsappArrives([message], 'nothing')).status, 401);
-    assert.equal((await requestNow(levels.id)).replies, undefined);
-  });
-
-  it('takes a paper that quotes the request as its reply, waiting for a person, and takes it once', async () => {
-    downloads = [];
-    const message: WaMessage = { id: 'wamid.IN1', from: '919000000001', type: 'document', mediaId: 'media-1', filename: 'plinth-levels.pdf', quotes: 'wamid.SENT1' };
-    const answer = await whatsappArrives([message]);
-    assert.equal(answer.status, 200, JSON.stringify(answer.body));
-    assert.equal(answer.body.outcomes[0].outcome, 'reply');
-    const request = await requestNow(levels.id);
-    assert.equal(request.status, 'sent');
-    assert.equal(requestStanding(request), 'replied');
+  it('keeps a request sent on WhatsApp before, and its reply, to be read as they were', async () => {
+    const project = await call('GET', `/api/projects/${(await stored()).id}`, { token: owner() });
+    assert.equal(project.status, 200);
+    const request = (project.body as DdProject).requests!.find((held) => held.id === levels.id)!;
+    assert.equal(request.dispatches![0]!.channel, 'whatsapp');
+    assert.equal(request.dispatches![0]!.to, '919800000001');
     assert.equal(request.replies![0]!.channel, 'whatsapp');
-    assert.equal(request.replies![0]!.fromName, 'A site engineer');
-    assert.equal(request.replies![0]!.attachments[0]!.fileName, 'plinth-levels.pdf');
-    assert.deepEqual(downloads, ['https://lookaside.fbsbx.com/media/media-1']);
-
-    assert.equal((await whatsappArrives([message])).body.outcomes[0].outcome, 'duplicate');
-    assert.equal((await requestNow(levels.id)).replies!.length, 1);
+    assert.equal(OUTSIDE_CHANNEL_LABEL[request.dispatches![0]!.channel], 'WhatsApp', 'and says it was sent by WhatsApp');
   });
 
-  it('takes a message that carries the reference in its words, and leaves out a paper over the cap', async () => {
-    media.set('media-huge', { bytes: Buffer.from('x'), file_size: OUTSIDE_LIMITS.attachmentBytes + 1 });
-    const answer = await whatsappArrives([{ id: 'wamid.IN2', from: '919000000001', type: 'document', mediaId: 'media-huge', filename: 'all-drawings.pdf', text: `For ${levels.dispatches![0]!.reference}` }]);
-    assert.equal(answer.body.outcomes[0].outcome, 'reply');
-    const reply = (await requestNow(levels.id)).replies![1]!;
-    assert.equal(reply.attachments.length, 0);
-    assert.equal(reply.skipped![0]!.fileName, 'all-drawings.pdf');
-  });
-
-  it('sends a number the project does not know, and a message that names no request, to the tray, and ignores what is neither words nor a paper', async () => {
-    const before = (await tray()).length;
-    const answer = await whatsappArrives([
-      { id: 'wamid.IN3', from: '447000000009', type: 'text', text: 'Sending this for you', quotes: 'wamid.SENT1' },
-      { id: 'wamid.IN4', from: '919000000001', type: 'text', text: `Is this the right number? See ${LINK}` },
-      { id: 'wamid.IN5', from: '919000000001', type: 'audio' },
-    ]);
-    assert.equal(answer.status, 200);
-    assert.deepEqual(answer.body.outcomes.map((held: { reason: string }) => held.reason), ['unknown_sender', 'no_reference']);
-    assert.equal((await tray()).length, before + 2);
-    assert.equal((await requestNow(levels.id)).replies!.length, 2);
-    assert.deepEqual(strays, [], 'no address written in a message was fetched');
-  });
-
-  it('does nothing where WhatsApp is not set up', async () => {
-    const kept = process.env.REALYTICA_WHATSAPP_APP_SECRET;
-    delete process.env.REALYTICA_WHATSAPP_APP_SECRET;
-    try {
-      assert.equal((await whatsappArrives([{ id: 'wamid.IN6', from: '919000000001', type: 'text', text: 'hello' }])).status, 503);
-    } finally {
-      process.env.REALYTICA_WHATSAPP_APP_SECRET = kept;
-    }
+  it('can still send by email a request that went out on WhatsApp', async () => {
+    const sent = await call('POST', `${at(levels)}/send`, { token: owner(), body: { channel: 'email', to: PARTY } });
+    assert.equal(sent.status, 201, JSON.stringify(sent.body));
+    assert.equal((await requestNow(levels.id)).dispatches!.at(-1)!.channel, 'email');
   });
 });
 

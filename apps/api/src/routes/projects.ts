@@ -21,7 +21,7 @@ import {
   projectFor,
   viewFor,
 } from '../auth/access';
-import { RECORD_AS_OFFERED, actorOf as principalActor, reachesEveryProject, readDocumentTypes } from '@realytica/shared';
+import { RECORD_AS_OFFERED, actorOf as principalActor, reachesEveryProject, readDocumentTypes, soleFirm } from '@realytica/shared';
 import multer from 'multer';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -364,14 +364,15 @@ function projects(): DdProject[] {
 /**
  * Everything this workspace can see.
  *
- * A project written before tenancy has no `tenantId`; it belongs to whichever
- * workspace was bootstrapped first, which on an existing install is the only
- * one there is. Adoption happens on first read rather than in a migration
- * script so a store restored from a backup is repaired the same way.
+ * A project written before tenancy has no `tenantId`; on a deployment with
+ * one workspace it is that one's (`soleFirm`), and a second workspace is made
+ * only after every such project has been given the first. Adoption happens on
+ * first read rather than in a migration script so a store restored from a
+ * backup is repaired the same way.
  */
 function visible(tenantId: string): DdProject[] {
-  const bootstrap = store.data.tenants?.[0]?.id;
-  return projects().filter((p) => (p.tenantId ?? bootstrap) === tenantId);
+  const sole = soleFirm(store.data.tenants);
+  return projects().filter((p) => (p.tenantId ?? sole) === tenantId);
 }
 
 export function findProject(id: string): DdProject | undefined {
@@ -492,9 +493,9 @@ projectsRouter.param('projectId', (req, res, next, projectId: string) => {
     res.status(404).json({ error: 'Project not found' });
     return;
   }
-  // Adopt a project written before tenancy into the workspace now reading it.
-  const bootstrap = store.data.tenants?.[0]?.id;
-  if (!project.tenantId && bootstrap) project.tenantId = bootstrap;
+  // Adopt a project written before tenancy into the deployment's only workspace.
+  const sole = soleFirm(store.data.tenants);
+  if (!project.tenantId && sole) project.tenantId = sole;
 
   // Wrong workspace, or a collaborator who was never put on this project —
   // both are 404. Either way there is nothing here for them, and saying which
@@ -1890,7 +1891,7 @@ projectsRouter.post('/:projectId/chat', asChatMessage, async (req, res) => {
          * part of the project is not written into the memory of the whole.
          */
         if (agent.note && seen.complete) {
-          const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id ?? '';
+          const tenantId = project.tenantId ?? soleFirm(store.data.tenants) ?? '';
           // What the answer had to do with: the records it cited by id, and those its memory lines are about. A note is filed under one of these, the sitting's check, or the project.
           const aboutOf = new Map((remembered?.lines ?? []).map((held) => [held.id, held.aboutId]));
           const cited = [...agent.citedEvidenceIds, ...agent.citedNodeIds, ...printed.rests.flatMap((rest) => aboutOf.get(rest.id) ?? [])];

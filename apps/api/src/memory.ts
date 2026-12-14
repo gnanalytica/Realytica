@@ -1,3 +1,4 @@
+import { firstFirm } from '@realytica/shared';
 import type { MemoryFact } from '@realytica/shared';
 import { PersistedMemoryStore, type MemoryPersistence } from '@realytica/agents';
 import { store } from './store';
@@ -40,16 +41,16 @@ export const memoryStore = new PersistedMemoryStore(persistence);
 /**
  * Which workspaces' facts a project's recall may reach.
  *
- * Its own, and — when its workspace is the first on the deployment — the facts
+ * Its own, and — when its workspace is the first on the deployment (`firstFirm`) — the facts
  * that carry none, which is everything learned before the field existed. The
  * same rule `accessTo` applies to a project written before tenancy: on a
  * single-workspace install those facts are plainly theirs, and on a shared one
  * they are plainly not everyone's.
  */
 export function memoryReadableBy(tenantId: string | undefined): (string | null)[] {
-  const bootstrap = store.data.tenants?.[0]?.id;
+  const first = firstFirm(store.data.tenants);
   if (!tenantId) return [null];
-  return tenantId === bootstrap ? [tenantId, null] : [tenantId];
+  return tenantId === first ? [tenantId, null] : [tenantId];
 }
 
 /**

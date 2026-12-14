@@ -15,7 +15,7 @@
  */
 import { Router } from 'express';
 import { envName, fileSweepModelSetUp, readEnv } from '@realytica/agents';
-import { can, reachesEveryProject, setupShown, type SetupFacts } from '@realytica/shared';
+import { can, reachesEveryProject, setupShown, type SetupFacts, soleFirm } from '@realytica/shared';
 import { needs, principalOf } from '../auth/middleware';
 import { providerFor } from '../connectors';
 import { sealingAvailable } from '../flows/secret-box';
@@ -34,8 +34,8 @@ setupRouter.get('/', needs('read'), async (req, res, next) => {
       res.status(403).json({ error: 'Set up is for the firm’s own people.' });
       return;
     }
-    const bootstrap = store.data.tenants?.[0]?.id;
-    const projects = (store.data.projects ?? []).filter((project) => (project.tenantId ?? bootstrap) === me.tenantId && project.status !== 'closed');
+    const sole = soleFirm(store.data.tenants);
+    const projects = (store.data.projects ?? []).filter((project) => (project.tenantId ?? sole) === me.tenantId && project.status !== 'closed');
     const drive = providerFor('google_drive');
     const facts: SetupFacts = {
       mail: Boolean(readEnv('RESEND_API_KEY')),

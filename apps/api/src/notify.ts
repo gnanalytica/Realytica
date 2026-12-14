@@ -20,9 +20,10 @@
  */
 
 import { readEnv } from '@realytica/agents';
-import { departmentRole, projectView, reachesEveryProject, sameEmail, type DdProject, type DepartmentKey, type ProjectAlert } from '@realytica/shared';
+import { departmentRole, projectView, reachesEveryProject, sameEmail, type DdProject, type DepartmentKey, type ProjectAlert, soleFirm } from '@realytica/shared';
 import { liveGrant } from './auth/access';
 import { store } from './store';
+import { queueAlert } from './fc/outbox';
 
 const SEND_TIMEOUT_MS = 6_000;
 
@@ -34,7 +35,7 @@ export function worthSending(alert: ProjectAlert): boolean {
 
 /** Who an alert is for: the department's lead and signer, as the project and the workspace say. */
 export function alertRecipients(project: DdProject, department: DepartmentKey): string[] {
-  const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id;
+  const tenantId = project.tenantId ?? soleFirm(store.data.tenants);
   const members = (store.data.memberships ?? []).filter((m) => m.tenantId === tenantId);
   const emails = new Set<string>();
   for (const m of members) {
@@ -57,7 +58,7 @@ export function alertRecipients(project: DdProject, department: DepartmentKey): 
  * this way either. Anybody else, of none.
  */
 export function mayHear(project: DdProject, alert: ProjectAlert, email: string): boolean {
-  const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id;
+  const tenantId = project.tenantId ?? soleFirm(store.data.tenants);
   const member = (store.data.memberships ?? []).find((held) => held.tenantId === tenantId && sameEmail(held.email, email));
   if (member && reachesEveryProject(member.role)) return true;
   const grant = tenantId ? liveGrant(tenantId, project.id, email) : undefined;
@@ -79,7 +80,7 @@ export function mayHear(project: DdProject, alert: ProjectAlert, email: string):
 export function alertNamed(project: DdProject, alert: ProjectAlert): string[] {
   const names = alert.to;
   if (!names?.length) return [];
-  const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id;
+  const tenantId = project.tenantId ?? soleFirm(store.data.tenants);
   const told = new Map<string, boolean>();
   const mayBeTold = (email: string): boolean => {
     const key = email.toLowerCase();
@@ -150,6 +151,9 @@ export async function notifyRaised(project: DdProject, raised: ProjectAlert[]): 
       // A lead or a signer from outside the firm is held to the same rule as a name: only what their own copy of the project holds.
       const to = [...new Set([...alertRecipients(project, alert.department), ...alertNamed(project, alert)])].filter((email) => mayHear(project, alert, email));
       const [mailed, pushed] = await Promise.all([sendEmail(project, alert, to), sendPush(project, alert, to)]);
+      // The same people with a phone on a linked firm hear it on WhatsApp (`fc/outbox.ts`): after mail and push, and only
+      // queued here, so a slow Field Companion never holds them up. It never throws.
+      await queueAlert(project, alert, to);
       if (mailed || pushed) alert.sentAt = new Date().toISOString();
     } catch (err) {
       console.warn(`[notify] could not send ${alert.key}: ${(err as Error).message}`);

@@ -335,56 +335,56 @@ describe('a save of the project that is under way when its removal is asked for'
     assert.equal(await remembered(project), 0);
   });
 
-  it('is waited for with every other write of the project that is out, when two saves overlap', async () => {
-    // Two saves of one project, each with its write on the way. Whichever lands first, the removal waits for the other.
-    for (const landsFirst of [0, 1] as const) {
-      const project = await filed(`Saved twice at once, write ${landsFirst + 1} lands first`);
-      const put = storage.putDocument.bind(storage);
-      const reached = [deferred(), deferred()];
-      const gates = [deferred(), deferred()];
-      let writes = 0;
-      const slow = mock.method(storage, 'putDocument', async (...args: Parameters<typeof storage.putDocument>) => {
-        if (args[0] === project.id && args[1] === 'project.json' && writes < 2) {
-          const mine = writes;
-          writes += 1;
-          reached[mine]!.resolve();
-          await gates[mine]!.promise;
+  it('is waited for when two saves overlap, and the second write, queued behind the first, is not begun', async () => {
+    // Two saves of one project. One instance writes one project's document one write at a time: the second is
+    // made over the copy the first wrote (`writeShard`), so it waits for the first to land before it begins.
+    const project = await filed('Saved twice at once');
+    const put = storage.putDocument.bind(storage);
+    const reached = deferred();
+    const gate = deferred();
+    let writes = 0;
+    const slow = mock.method(storage, 'putDocument', async (...args: Parameters<typeof storage.putDocument>) => {
+      if (args[0] === project.id && args[1] === 'project.json') {
+        writes += 1;
+        if (writes === 1) {
+          reached.resolve();
+          await gate.promise;
         }
-        return put(...args);
-      });
-      const removals = mock.method(storage, 'deleteCaseDocuments');
-      let outcome: string | undefined;
-      try {
-        edit(project, 'An edit', '2026-10-06T12:00:00.000Z');
-        const first = store.save();
-        await reached[0]!.promise;
-        edit(project, 'Another edit', '2026-10-06T12:00:01.000Z');
-        const second = store.save();
-        await reached[1]!.promise;
-
-        // One of the two lands. The removal is asked for with the other still out.
-        gates[landsFirst]!.resolve();
-        for (let i = 0; i < 20; i += 1) await turn();
-        const removal = removeProject(project.id).then((answer) => {
-          outcome = answer;
-        });
-        for (let i = 0; i < 20; i += 1) await turn();
-        assert.equal(removals.mock.callCount(), 0, 'one write has landed and the other is still out: nothing is removed yet');
-        assert.equal(outcome, undefined);
-
-        gates[1 - landsFirst]!.resolve();
-        await removal;
-        await Promise.all([first, second]);
-      } finally {
-        for (const gate of gates) gate.resolve();
-        slow.mock.restore();
-        removals.mock.restore();
       }
-      await store.graphCaughtUp();
-      assert.equal(outcome, 'removed');
-      assert.equal(await documentThere(project), false, 'both landed before the documents went');
-      assert.equal(await indexed(project), false);
+      return put(...args);
+    });
+    const removals = mock.method(storage, 'deleteCaseDocuments');
+    let outcome: string | undefined;
+    try {
+      edit(project, 'An edit', '2026-10-06T12:00:00.000Z');
+      const first = store.save();
+      await reached.promise;
+      edit(project, 'Another edit', '2026-10-06T12:00:01.000Z');
+      const second = store.save();
+      for (let i = 0; i < 20; i += 1) await turn();
+      assert.equal(writes, 1, 'the second write waits for the first');
+
+      // The removal is asked for with the first write out and the second queued.
+      const removal = removeProject(project.id).then((answer) => {
+        outcome = answer;
+      });
+      for (let i = 0; i < 20; i += 1) await turn();
+      assert.equal(removals.mock.callCount(), 0, 'a write is still out: nothing is removed yet');
+      assert.equal(outcome, undefined);
+
+      gate.resolve();
+      await removal;
+      await Promise.all([first, second]);
+    } finally {
+      gate.resolve();
+      slow.mock.restore();
+      removals.mock.restore();
     }
+    await store.graphCaughtUp();
+    assert.equal(writes, 1, 'the queued write found the project off the list and was not begun');
+    assert.equal(outcome, 'removed');
+    assert.equal(await documentThere(project), false, 'the write that was out landed before the documents went');
+    assert.equal(await indexed(project), false);
   });
 
   it('does not begin a write of the project once it has been taken off the list', async () => {

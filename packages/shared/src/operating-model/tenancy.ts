@@ -124,6 +124,13 @@ export function can(role: WorkspaceRole, capability: Capability): boolean {
 
 /** A person's standing in one workspace. */
 export interface Membership {
+  /**
+   * The membership's own id (`mem_…`), what another system names this person
+   * by (Field Companion's `m:<id>`). Worked out from the firm and the address
+   * it was written against, so every instance gives a row the same one, and
+   * kept once written.
+   */
+  id?: string;
   tenantId: string;
   /**
    * The identity provider's stable subject claim.
@@ -137,6 +144,8 @@ export interface Membership {
   subject?: string;
   email: string;
   name?: string;
+  /** Their phone, E.164 (`phone.ts`). One phone is one person in a firm. Absent until somebody sets it. */
+  phone?: string;
   role: WorkspaceRole;
   invitedBy?: string;
   createdAt: string;
@@ -155,6 +164,13 @@ export interface Principal {
   name?: string;
   tenantId: string;
   role: WorkspaceRole;
+  /**
+   * How the person reached Realytica, where it was not by signing in: `fc`
+   * is Field Companion asking on their behalf, by the reference it holds for
+   * them (`ref`). Rechecked on every call; never read from a request body.
+   */
+  via?: 'fc';
+  ref?: string;
 }
 
 /**
@@ -195,6 +211,41 @@ export function membershipFor(
 }
 
 /**
+ * Every firm this person is in, one membership a firm, in the order they
+ * were written: the deployment's first firm for its first people, and the
+ * firm a person was invited to first for everyone else.
+ *
+ * In each firm, a row bound to their subject wins over an unclaimed invite
+ * to their address, the rule `membershipFor` keeps for one firm. A row bound
+ * to another subject under the same address is somebody else's.
+ */
+export function membershipsFor(
+  memberships: Membership[],
+  identity: { subject: string; email: string },
+): Membership[] {
+  const bound = memberships.filter((m) => m.subject && m.subject === identity.subject);
+  const firms = new Set(bound.map((m) => m.tenantId));
+  const out = [...bound];
+  for (const m of memberships) {
+    if (m.subject || !sameEmail(m.email, identity.email) || firms.has(m.tenantId)) continue;
+    firms.add(m.tenantId);
+    out.push(m);
+  }
+  return memberships.filter((m) => out.includes(m));
+}
+
+/**
+ * The firm a request acts in, from the firms the person is in: the one the
+ * request names, when they are in it; the first otherwise. A firm named that
+ * is not theirs is `undefined`, refused by the caller, whether or not the
+ * firm exists.
+ */
+export function chooseMembership(mine: Membership[], wanted: string | undefined): Membership | undefined {
+  if (wanted) return mine.find((m) => m.tenantId === wanted);
+  return mine[0];
+}
+
+/**
  * A workspace must keep at least one owner.
  *
  * Otherwise the last owner demoting themselves — usually while tidying up —
@@ -211,4 +262,34 @@ export function wouldOrphanWorkspace(
   if (nextRole === 'owner') return false;
   const owners = memberships.filter((m) => m.tenantId === tenantId && m.role === 'owner');
   return owners.length <= 1;
+}
+
+/**
+ * The firm of a deployment that has exactly one, or nothing.
+ *
+ * A project, a fact or a model call written before tenancy names no firm.
+ * On a deployment with one firm it is that firm's. Once a second firm is
+ * added there is no firm it can be given by position, so it is nobody's: a
+ * second firm is created only after every project that names no firm has
+ * been given the first one (`routes/operator.ts`).
+ */
+export function soleFirm(tenants: readonly Tenant[] | undefined): string | undefined {
+  return tenants?.length === 1 ? tenants[0]!.id : undefined;
+}
+
+/**
+ * The first firm on the deployment, the one there was while nothing carried
+ * a firm. A record that names none and cannot be given one (a model call or
+ * a remembered fact from before the field existed, a warm-up probe) is
+ * read as that firm's. Firms are only ever added after it, so it stays the
+ * first. Not for a project: a project is given its firm before a second
+ * exists (`soleFirm`).
+ */
+export function firstFirm(tenants: readonly Tenant[] | undefined): string | undefined {
+  return tenants?.[0]?.id;
+}
+
+/** The firm a project belongs to: its own, or the deployment's only one; see `soleFirm`. */
+export function firmOf(project: { tenantId?: string }, tenants: readonly Tenant[] | undefined): string | undefined {
+  return project.tenantId ?? soleFirm(tenants);
 }

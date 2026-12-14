@@ -1,21 +1,18 @@
 /**
- * The two outside services, and nothing else.
+ * The one outside service, and nothing else.
  *
  * Resend sends a request by email and holds what comes back: a webhook says
  * a mail arrived (signed as Svix signs), and its words and papers are read
- * from Resend's own API. Meta's WhatsApp Cloud API sends a request as an
- * approved template and posts what comes back, signed with the app secret;
- * a paper is fetched by its media id.
+ * from Resend's own API. WhatsApp is Field Companion's, not this app's.
  *
- * Every address fetched here is one of those two services': their API, or a
- * download address their API handed back, on a host of theirs
- * (`downloadFrom`). Nothing written in a message is ever fetched. An address
- * a sender typed is their words, and stays words.
+ * Every address fetched here is Resend's: its API, or a download address
+ * its API handed back, on a host of its (`downloadFrom`). Nothing written in
+ * a message is ever fetched. An address a sender typed is their words, and
+ * stays words.
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readEnv } from '@realytica/agents';
-import { OUTSIDE_LIMITS } from '@realytica/shared';
 
 const CALL_TIMEOUT_MS = 8_000;
 const DOWNLOAD_TIMEOUT_MS = 25_000;
@@ -173,60 +170,4 @@ export async function receivedAttachments(emailId: string): Promise<ProviderFile
     inline: held.content_disposition === 'inline',
     bytes: (maxBytes) => downloadFrom(held.download_url ?? '', RESEND_HOSTS, {}, maxBytes),
   }));
-}
-
-/* ==================================================================== */
-/* WhatsApp                                                              */
-/* ==================================================================== */
-
-const META_HOSTS = ['facebook.com', 'fbsbx.com', 'fbcdn.net', 'whatsapp.net'];
-
-const graph = (): string => `https://graph.facebook.com/${readEnv('WHATSAPP_GRAPH_VERSION') ?? 'v23.0'}`;
-const metaAuth = (): Record<string, string> => ({ authorization: `Bearer ${readEnv('WHATSAPP_ACCESS_TOKEN') ?? ''}` });
-
-/** Send a request as the approved template, its body values in order. Hands back the message id a reply can quote. */
-export async function sendRequestWhatsApp(to: string, values: readonly string[]): Promise<string | undefined> {
-  const sent = await json<{ messages?: Array<{ id?: string }> }>(
-    `${graph()}/${encodeURIComponent(readEnv('WHATSAPP_PHONE_NUMBER_ID') ?? '')}/messages`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...metaAuth() },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to,
-        type: 'template',
-        template: { name: readEnv('WHATSAPP_TEMPLATE'), language: { code: readEnv('WHATSAPP_TEMPLATE_LANGUAGE') ?? 'en' }, components: [{ type: 'body', parameters: values.map((text) => ({ type: 'text', text })) }] },
-      }),
-    },
-    'The WhatsApp message',
-  );
-  return sent.messages?.[0]?.id;
-}
-
-/** Whether a post is Meta's: `X-Hub-Signature-256` is the HMAC of the body, as it arrived, under the app secret. Never without one set. */
-export function whatsappWebhookHolds(signature: string | undefined, rawBody: Buffer): boolean {
-  const secret = readEnv('WHATSAPP_APP_SECRET');
-  if (!secret || !signature?.startsWith('sha256=')) return false;
-  return sameBytes(signature.slice(7).toLowerCase(), createHmac('sha256', secret).update(rawBody).digest('hex'));
-}
-
-/** Whether a handshake carries the token this deployment registered. Never without one set. */
-export function whatsappHandshakeHolds(mode: unknown, token: unknown): boolean {
-  const wanted = readEnv('WHATSAPP_VERIFY_TOKEN');
-  return Boolean(wanted) && mode === 'subscribe' && typeof token === 'string' && sameBytes(token, wanted!);
-}
-
-/** A paper sent on WhatsApp, by its media id: asked of Meta for its address and size, then downloaded with the token. */
-export function whatsappMedia(mediaId: string, fileName: string, mimeType: string): ProviderFile {
-  return {
-    fileName,
-    mimeType,
-    bytes: async (maxBytes) => {
-      const phone = readEnv('WHATSAPP_PHONE_NUMBER_ID');
-      const media = await json<{ url?: string; file_size?: number }>(`${graph()}/${encodeURIComponent(mediaId)}${phone ? `?phone_number_id=${encodeURIComponent(phone)}` : ''}`, { headers: metaAuth() }, 'Finding the paper');
-      if ((media.file_size ?? 0) > maxBytes) throw new TooLarge('Larger than a message may carry.');
-      return downloadFrom(media.url ?? '', META_HOSTS, metaAuth(), Math.min(maxBytes, OUTSIDE_LIMITS.attachmentBytes));
-    },
-  };
 }

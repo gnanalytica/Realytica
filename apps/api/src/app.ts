@@ -31,14 +31,17 @@ import { graphAdapter } from './graph';
 import { graphAnsweredBy } from './graph/preview';
 import { authenticate, authSettings, initAuth, needs } from './auth/middleware';
 import { corsPolicy, rateLimits, securityHeaders } from './http/hardening';
+import { routeAsyncErrors } from './http/async-errors';
 import { reportOperators } from './auth/operator';
 import { initCredentialSealing } from './flows/credentials';
 import { automationsEnabled } from './flows/enabled';
 import { membersRouter } from './routes/members';
+import { operatorRouter } from './routes/operator';
 import { deviceClaimRouter, devicesRouter } from './routes/devices';
 import { cronRouter } from './routes/cron';
 import { connectorRouter } from './routes/connector';
 import { outsideHooksRouter, outsideRouter } from './routes/outside';
+import { fcRouter } from './routes/fc';
 import { fileSweepRouter } from './routes/file-sweep';
 import { integrationsRouter } from './routes/integrations';
 import { setupRouter } from './routes/setup';
@@ -67,9 +70,12 @@ app.disable('x-powered-by');
  */
 app.set('trust proxy', 1);
 app.use(securityHeaders());
+routeAsyncErrors(app);
 app.use(cors(corsPolicy()));
-// What an email or WhatsApp provider posts: ahead of the JSON reader, since each is checked by a signature over its bytes, and ahead of sign-in.
+// What the email provider posts: ahead of the JSON reader, since it is checked by a signature over its bytes, and ahead of sign-in.
 app.use('/api/outside/hooks', outsideHooksRouter);
+// Field Companion asking for a person: signed over its bytes too, by the firm's link, and never signed in.
+app.use('/api/fc', fcRouter);
 app.use(express.json({ limit: '2mb' }));
 
 /*
@@ -216,6 +222,8 @@ if (automationsEnabled()) {
   app.use('/api/flows', flowsRouter);
 }
 app.use('/api/members', membersRouter);
+// The firms on the deployment, for whoever runs it (`REALYTICA_OPERATORS`).
+app.use('/api/operator', operatorRouter);
 app.use('/api/report-settings', reportSettingsRouter);
 app.use('/api/devices', devicesRouter);
 
@@ -265,6 +273,11 @@ const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     return;
   }
   console.error(err);
+  // Already answered, or answering: nothing more can be said on this response.
+  if (res.headersSent) {
+    if (!res.writableEnded) res.end();
+    return;
+  }
   const status =
     typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status: unknown }).status === 'number'
       ? (err as { status: number }).status

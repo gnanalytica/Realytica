@@ -54,6 +54,23 @@ export interface IntegrationsShown {
   projects: Array<{ id: string; reference: string; name: string }>;
 }
 
+/** The firm's link to Field Companion, as the card shows it. */
+export interface FieldCompanionShown {
+  link: {
+    linked: boolean;
+    orgName?: string;
+    linkedAt?: string;
+    linkedBy?: string;
+    lastSyncAt?: string;
+    lastSyncOk?: boolean;
+    lastSyncError?: string;
+    /** The last link that ended, when none is live. */
+    ended?: { at: string; by: string; orgName: string };
+  };
+  /** What this deployment lacks for a link, one sentence each. Empty when nothing is. */
+  missing: string[];
+}
+
 const post = (body?: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body ?? {}) });
 
 export const integrationsApi = {
@@ -64,4 +81,8 @@ export const integrationsApi = {
   addEndpoint: (input: { url: string; events: WebhookEventType[] }) => request<{ secret: string; endpoint: EndpointShown }>('/integrations/endpoints', post(input)),
   removeEndpoint: (id: string) => request<void>(`/integrations/endpoints/${id}`, { method: 'DELETE' }),
   testEndpoint: (id: string) => request<{ delivery: DeliveryShown }>(`/integrations/endpoints/${id}/test`, post()),
+  fieldCompanion: () => request<FieldCompanionShown>('/integrations/field-companion'),
+  linkFieldCompanion: (code: string) => request<{ link: FieldCompanionShown['link'] }>('/integrations/field-companion/link', post({ code })),
+  unlinkFieldCompanion: () => request<{ told: boolean; link: FieldCompanionShown['link'] }>('/integrations/field-companion/unlink', post()),
+  resyncFieldCompanion: () => request<{ outcome: string; link: FieldCompanionShown['link'] }>('/integrations/field-companion/resync', post()),
 };

@@ -131,7 +131,7 @@ describe('GET /api/setup', () => {
     const res = await call('GET', '/api/setup', { token: staff() });
     assert.equal(res.status, 200);
     const shown = res.body as SetupShown;
-    assert.deepEqual(shown.firm.map((row) => row.key), ['mail', 'request_email', 'request_whatsapp', 'folders', 'timer', 'model', 'law']);
+    assert.deepEqual(shown.firm.map((row) => row.key), ['mail', 'request_email', 'folders', 'timer', 'model', 'law']);
     assert.ok(!JSON.stringify(shown).includes('webhook'));
   });
 
@@ -139,9 +139,9 @@ describe('GET /api/setup', () => {
     const res = await call('GET', '/api/setup', { token: owner() });
     assert.equal(res.status, 200);
     const shown = res.body as SetupShown;
-    assert.deepEqual(shown.firm.map((row) => row.key), ['mail', 'request_email', 'request_whatsapp', 'folders', 'timer', 'model', 'law', 'keys', 'webhooks']);
+    assert.deepEqual(shown.firm.map((row) => row.key), ['mail', 'request_email', 'folders', 'timer', 'model', 'law', 'keys', 'webhooks']);
     // Nothing is given to this deployment, so everything it could reach outside is not set up, and says what is needed.
-    for (const key of ['mail', 'request_email', 'request_whatsapp', 'folders', 'timer', 'model']) {
+    for (const key of ['mail', 'request_email', 'folders', 'timer', 'model']) {
       const row = shown.firm.find((held) => held.key === key)!;
       assert.equal(row.standing, 'not_set_up', key);
       assert.ok(row.needs && row.settings?.length, key);

@@ -1,10 +1,11 @@
 import fsp from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { accessSync, constants, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StoreData } from '../store';
-import type { StorageAdapter } from './types';
+import { StorageConflict, type StorageAdapter } from './types';
 import { readEnv } from '@realytica/agents';
 import { STORAGE_NAMESPACE } from './namespace';
 
@@ -158,6 +159,87 @@ async function deleteAllDocuments(): Promise<void> {
   await fsp.mkdir(UPLOADS_DIR, { recursive: true });
 }
 
+/*
+ * Conditional writes on disk.
+ *
+ * A version is a hash of the bytes, so two copies with the same bytes are the
+ * same version and any change is a new one. Compare and write happen inside
+ * one queue per file, so two writers in this process cannot both pass the
+ * compare: one writes, the other finds the new hash and is refused. Two
+ * processes over one directory are not covered; that is a laptop running two
+ * servers by hand, and the Blob adapter is what several instances use.
+ */
+
+const versionOf = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+
+const fileQueues = new Map<string, Promise<unknown>>();
+
+/** Run `work` after every earlier piece of work on the same file has settled. */
+function onFile<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const prior = fileQueues.get(file) ?? Promise.resolve();
+  const next = prior.then(work, work);
+  const settled = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  fileQueues.set(file, settled);
+  void settled.then(() => {
+    if (fileQueues.get(file) === settled) fileQueues.delete(file);
+  });
+  return next;
+}
+
+async function readBytes(file: string): Promise<Buffer | null> {
+  try {
+    return await fsp.readFile(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+async function readStoreVersioned(): Promise<{ data: StoreData; version: string } | null> {
+  const bytes = await onFile(DATA_FILE, () => readBytes(DATA_FILE));
+  if (!bytes) return null;
+  const version = versionOf(bytes);
+  // An empty file is a document with nothing in it, not one that is absent: a write over it must still name its version.
+  const text = bytes.toString('utf-8');
+  return { data: (text.trim() ? JSON.parse(text) : {}) as StoreData, version };
+}
+
+async function writeStoreIf(data: StoreData, expect: string | null): Promise<string> {
+  // One conditional write at a time compares and writes; the write itself is the adapter's own `writeStore`, looked
+  // up when called, so it goes through the same queue as a plain write and what holds for one holds for the other.
+  return onFile(DATA_FILE, async () => {
+    const held = await readBytes(DATA_FILE);
+    if ((held ? versionOf(held) : null) !== expect) throw new StorageConflict('The workspace document');
+    await filesystemAdapter.writeStore(data);
+    return versionOf(Buffer.from(JSON.stringify(data, null, 2), 'utf-8'));
+  });
+}
+
+/*
+ * A document's conditional read and write go through the adapter's own
+ * `getDocument` and `putDocument`, looked up on the adapter when called,
+ * so what holds for a plain read or write of a document (and what a test
+ * puts in place of one) holds for these too. The compare and the write are
+ * still one step in the file's queue.
+ */
+
+async function getDocumentVersioned(caseId: string, key: string): Promise<{ bytes: Buffer; version: string } | null> {
+  const bytes = await onFile(documentPath(caseId, key), () => filesystemAdapter.getDocument(caseId, key));
+  return bytes ? { bytes, version: versionOf(bytes) } : null;
+}
+
+async function putDocumentIf(caseId: string, key: string, bytes: Buffer, contentType: string, expect: string | null): Promise<string> {
+  return onFile(documentPath(caseId, key), async () => {
+    const held = await filesystemAdapter.getDocument(caseId, key);
+    if ((held ? versionOf(held) : null) !== expect) throw new StorageConflict(`The document ${caseId}/${key}`);
+    await filesystemAdapter.putDocument(caseId, key, bytes, contentType);
+    return versionOf(bytes);
+  });
+}
+
 export const filesystemAdapter: StorageAdapter = {
   kind: 'filesystem',
   readStore,
@@ -167,4 +249,8 @@ export const filesystemAdapter: StorageAdapter = {
   deleteDocument,
   deleteCaseDocuments,
   deleteAllDocuments,
+  readStoreVersioned,
+  writeStoreIf,
+  getDocumentVersioned,
+  putDocumentIf,
 };

@@ -42,6 +42,41 @@ export interface StorageAdapter {
 
   /** Remove all documents for every case — used by the demo reset. */
   deleteAllDocuments(): Promise<void>;
+
+  /*
+   * Conditional writes, for the two documents several instances write: the
+   * core document and each project's own. A version is whatever the backend
+   * uses to tell one stored copy from the next (Blob's ETag, a hash of the
+   * bytes on disk); nothing above the adapter reads into it.
+   */
+
+  /**
+   * The core document and its version, or null when there is none. Unlike
+   * `readStore`, a document that is there and cannot be read throws: a write
+   * made over it as though it were absent would lose it.
+   */
+  readStoreVersioned(): Promise<{ data: StoreData; version: string } | null>;
+
+  /**
+   * Write the core document only if the stored one is still at `expect`
+   * (`null`: only if there is none). Resolves to the new version; throws
+   * `StorageConflict` when another writer got there first.
+   */
+  writeStoreIf(data: StoreData, expect: string | null): Promise<string>;
+
+  /** A document's bytes and version, or null when it is not there. */
+  getDocumentVersioned(caseId: string, key: string): Promise<{ bytes: Buffer; version: string } | null>;
+
+  /** `putDocument`, only if the stored document is still at `expect` (`null`: only if there is none). Throws `StorageConflict` otherwise. */
+  putDocumentIf(caseId: string, key: string, bytes: Buffer, contentType: string, expect: string | null): Promise<string>;
+}
+
+/** A conditional write found the document changed since it was read. */
+export class StorageConflict extends Error {
+  constructor(what: string) {
+    super(`${what} was changed by another writer`);
+    this.name = 'StorageConflict';
+  }
 }
 
 /**

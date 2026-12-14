@@ -47,11 +47,11 @@ function noted(specs: Array<{ key: string; budgetMs?: number; run?: () => Promis
 
 describe('what each timer runs', () => {
   it('the daily run holds every job, alerts first and the two that ask a model last', () => {
-    assert.deepEqual(cron.DAILY_JOBS.map((job) => job.key), ['alerts', 'periodsDue', 'tell', 'drive', 'reportDay', 'webhookRetry', 'lawWatch', 'fileSweep']);
+    assert.deepEqual(cron.DAILY_JOBS.map((job) => job.key), ['alerts', 'periodsDue', 'tell', 'drive', 'reportDay', 'webhookRetry', 'fieldCompanion', 'lawWatch', 'fileSweep']);
   });
 
-  it('the ten-minute run sends notices and retries webhooks; the hourly run reads the folders', () => {
-    assert.deepEqual(cron.OFTEN_JOBS.map((job) => job.key), ['tell', 'webhookRetry']);
+  it('the ten-minute run sends notices, retries webhooks and keeps Field Companion told; the hourly run reads the folders', () => {
+    assert.deepEqual(cron.OFTEN_JOBS.map((job) => job.key), ['tell', 'webhookRetry', 'fieldCompanion']);
     assert.deepEqual(cron.HOURLY_JOBS.map((job) => job.key), ['drive']);
   });
 

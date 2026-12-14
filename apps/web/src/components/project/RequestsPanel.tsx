@@ -46,8 +46,8 @@ function statusBadge(row: RequestRow) {
 }
 
 /**
- * The things done to one request that is still open: send it by email or
- * WhatsApp, mark a draft sent, mark it answered, or cancel it.
+ * The things done to one request that is still open: send it by email,
+ * mark a draft sent, mark it answered, or cancel it.
  */
 export function RequestActions({ projectId, request, onChanged }: { projectId: string; request: ProjectRequest; onChanged: () => void | Promise<void> }) {
   const toast = useToast();
@@ -281,7 +281,7 @@ export function NewRequestModal({
           <Textarea value={detail} onChange={(e) => setDetail(e.target.value)} rows={3} />
         </Field>
         <p className={cn('text-[12px] text-ink-muted')}>
-          This records the request. Send it by email or WhatsApp from its row.
+          This records the request. Send it by email from its row.
         </p>
       </div>
     </Modal>

@@ -661,9 +661,19 @@ describe('a record that has lost what memory was told from', () => {
     await a!.graphCaughtUp();
     const afterA = await standsAt(project);
 
-    // The second writes over the first without having read it: the last writer's copy is the record.
+    // The second writes over the first without having read it: the last writer's copy is the record. A write made
+    // only if storage still holds the copy the writer read (`writeShard`) would not do this; one that does not ask,
+    // as every write did before that and as anything writing storage by hand still can, does.
     const fromB = raise(held(b!, project), 'From the second writer', '2026-10-05T11:00:00.000Z');
-    await b!.save();
+    const blind = mock.method(storage, 'putDocumentIf', async (...args: Parameters<typeof storage.putDocumentIf>) => {
+      await storage.putDocument(args[0], args[1], args[2], args[3]);
+      return (await storage.getDocumentVersioned(args[0], args[1]))!.version;
+    });
+    try {
+      await b!.save();
+    } finally {
+      blind.mock.restore();
+    }
     await b!.graphCaughtUp();
 
     const record = held(b!, project);

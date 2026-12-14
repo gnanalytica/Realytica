@@ -327,7 +327,7 @@ describe('the daily timer, through the app', () => {
     const answer = await call('GET', '/api/cron/alerts', { authorization: `Bearer ${SECRET}` });
     assert.equal(answer.status, 200);
     // Every timed job answers under its own key, in the order it ran; the alert counts are the first.
-    assert.deepEqual(Object.keys(answer.body), ['alerts', 'periodsDue', 'tell', 'drive', 'reportDay', 'webhookRetry', 'lawWatch', 'fileSweep']);
+    assert.deepEqual(Object.keys(answer.body), ['alerts', 'periodsDue', 'tell', 'drive', 'reportDay', 'webhookRetry', 'fieldCompanion', 'lawWatch', 'fileSweep']);
     assert.deepEqual(Object.keys(answer.body.alerts).sort(), ['changed', 'failed', 'projects', 'raised', 'resolved']);
     assert.equal(answer.body.alerts.failed, 0);
     assert.ok(answer.body.alerts.projects >= 1);
@@ -343,7 +343,7 @@ describe('the daily timer, through the app', () => {
       assert.equal((await call('GET', route, { authorization: `Bearer ${owner()}` })).status, 401, route);
     }
     const often = await call('GET', '/api/cron/often', { authorization: `Bearer ${SECRET}` });
-    assert.deepEqual([often.status, Object.keys(often.body)], [200, ['tell', 'webhookRetry']]);
+    assert.deepEqual([often.status, Object.keys(often.body)], [200, ['tell', 'webhookRetry', 'fieldCompanion']]);
     const hourly = await call('GET', '/api/cron/hourly', { authorization: `Bearer ${SECRET}` });
     assert.deepEqual([hourly.status, Object.keys(hourly.body)], [200, ['drive']]);
   });

@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { markTellRead, reachesEveryProject, setTellQuiet, tellQuieted, tellSaid, type DdProject, type TellLine } from '@realytica/shared';
+import { markTellRead, reachesEveryProject, setTellQuiet, tellQuieted, tellSaid, type DdProject, type TellLine, soleFirm } from '@realytica/shared';
 import { store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
 import { accessTo, liveGrant, projectFor } from '../auth/access';
@@ -32,8 +32,8 @@ const TELL_SHOWN = 200;
 
 function reachable(req: Request): DdProject[] {
   const me = principalOf(req);
-  const bootstrap = store.data.tenants?.[0]?.id;
-  const mine = (store.data.projects ?? []).filter((project) => (project.tenantId ?? bootstrap) === me.tenantId);
+  const sole = soleFirm(store.data.tenants);
+  const mine = (store.data.projects ?? []).filter((project) => (project.tenantId ?? sole) === me.tenantId);
   return reachesEveryProject(me.role) ? mine : mine.filter((project) => liveGrant(me.tenantId, project.id, me.email));
 }
 

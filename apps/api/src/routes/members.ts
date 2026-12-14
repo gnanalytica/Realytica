@@ -2,14 +2,20 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   WORKSPACE_ROLES,
+  membershipsFor,
+  normalisePhone,
+  phoneHeldByOther,
   sameEmail,
+  setPhoneOf,
   wouldOrphanWorkspace,
   type Membership,
   type WorkspaceRole,
 } from '@realytica/shared';
 import { store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
-import { isOperator } from '../auth/operator';
+import { isNamedOperator, isOperator } from '../auth/operator';
+import { membershipIdFor } from '../auth/membership-id';
+import { notePhoneChange, type PhoneChange } from '../phone-change';
 
 /**
  * Who is in this workspace, and what they may do.
@@ -28,12 +34,54 @@ function rows(tenantId: string): Membership[] {
 
 const roleSchema = z.enum(WORKSPACE_ROLES as [WorkspaceRole, ...WorkspaceRole[]]);
 
+/** A phone as typed: read into one shape by `normalisePhone`, and empty to take it off. */
+const phoneSchema = z.string().trim().max(40);
+
 const inviteSchema = z.object({
   email: z.string().trim().email(),
   role: roleSchema.default('staff'),
+  phone: phoneSchema.optional(),
 });
 
-const patchSchema = z.object({ role: roleSchema });
+const patchSchema = z
+  .object({ role: roleSchema.optional(), phone: phoneSchema.nullable().optional() })
+  .refine((body) => body.role !== undefined || body.phone !== undefined, { message: 'Say the role or the phone to change.' });
+
+export const PHONE_UNREADABLE = 'That is not a phone number. Write it with its country code, or as a 10-digit Indian number.';
+export const PHONE_TAKEN = 'That phone is already on somebody else in this workspace. One phone is one person.';
+
+/**
+ * A phone as written, read for one person in one firm: the phone, nothing
+ * to take it off, or why it cannot be theirs. `undefined` written is
+ * "leave it as it is", and the caller does not call this.
+ */
+export function phoneFor(
+  tenantId: string,
+  email: string,
+  written: string | null,
+): { ok: true; phone: string | undefined } | { ok: false; status: 400 | 409; error: string } {
+  if (written === null || !written.trim()) return { ok: true, phone: undefined };
+  const phone = normalisePhone(written);
+  if (!phone) return { ok: false, status: 400, error: PHONE_UNREADABLE };
+  if (phoneHeldByOther({ memberships: store.data.memberships ?? [], grants: store.data.grants ?? [] }, tenantId, phone, email)) {
+    return { ok: false, status: 409, error: PHONE_TAKEN };
+  }
+  return { ok: true, phone };
+}
+
+/**
+ * Put a phone on a person, on their membership and every grant they hold in
+ * the firm. Answers what changed, for `notePhoneChange` once it is saved, or
+ * nothing where the phone was already that.
+ */
+export function setPersonPhone(tenantId: string, email: string, phone: string | undefined): PhoneChange | undefined {
+  store.data.memberships ??= [];
+  store.data.grants ??= [];
+  const held = [...store.data.memberships, ...store.data.grants].filter((row) => row.tenantId === tenantId && sameEmail(row.email, email));
+  const before = held.find((row) => row.phone)?.phone;
+  const changed = setPhoneOf({ memberships: store.data.memberships, grants: store.data.grants }, tenantId, email, phone);
+  return changed && before !== phone ? { tenantId, email, ...(before ? { before } : {}), ...(phone ? { after: phone } : {}) } : undefined;
+}
 
 membersRouter.get('/', needs('read'), (req, res) => {
   const me = principalOf(req);
@@ -44,11 +92,20 @@ membersRouter.get('/', needs('read'), (req, res) => {
     // it. Carried here because it is what every screen already asks for when
     // it asks who is signed in, and because the prompts page needs it to stop
     // offering an edit the server will refuse.
-    me: { ...me, operator: isOperator(me) },
+    // `runsDeployment` is narrower: named in REALYTICA_OPERATORS, the only
+    // standing that may add a firm or move a project between firms.
+    me: { ...me, operator: isOperator(me), runsDeployment: isNamedOperator(me) },
+    // Every firm this person is in, for the switcher; the one acting is `tenant`.
+    firms: membershipsFor(store.data.memberships ?? [], { subject: me.subject, email: me.email }).map((m) => ({
+      id: m.tenantId,
+      name: (store.data.tenants ?? []).find((t) => t.id === m.tenantId)?.name ?? m.tenantId,
+      role: m.role,
+    })),
     members: rows(me.tenantId)
       .map((m) => ({
         email: m.email,
         name: m.name,
+        ...(m.phone ? { phone: m.phone } : {}),
         role: m.role,
         // Whether the invite has been taken up, without leaking the subject
         // itself — it is the identity provider's key, not ours to publish.
@@ -78,10 +135,17 @@ membersRouter.post('/', needs('admin'), async (req, res) => {
     res.status(409).json({ error: 'That address is already in this workspace.' });
     return;
   }
+  const phone = phoneFor(me.tenantId, parsed.data.email, parsed.data.phone ?? null);
+  if (!phone.ok) {
+    res.status(phone.status).json({ error: phone.error });
+    return;
+  }
 
   const membership: Membership = {
+    id: membershipIdFor(me.tenantId, parsed.data.email),
     tenantId: me.tenantId,
     email: parsed.data.email.trim(),
+    ...(phone.phone ? { phone: phone.phone } : {}),
     role: parsed.data.role,
     invitedBy: me.email,
     createdAt: new Date().toISOString(),
@@ -92,7 +156,7 @@ membersRouter.post('/', needs('admin'), async (req, res) => {
   // No email is sent: the invite is a row that the address can claim on its
   // next sign-in. Telling somebody they can sign in is a thing this product
   // does not need to own.
-  res.status(201).json({ email: membership.email, role: membership.role, signedIn: false });
+  res.status(201).json({ email: membership.email, ...(membership.phone ? { phone: membership.phone } : {}), role: membership.role, signedIn: false });
 });
 
 membersRouter.patch('/:email', needs('admin'), async (req, res) => {
@@ -108,7 +172,8 @@ membersRouter.patch('/:email', needs('admin'), async (req, res) => {
     res.status(404).json({ error: 'Nobody by that address is in this workspace.' });
     return;
   }
-  if (parsed.data.role === 'owner' && me.role !== 'owner') {
+  const { role } = parsed.data;
+  if (role === 'owner' && me.role !== 'owner') {
     res.status(403).json({ error: 'Only an owner can make somebody else an owner.' });
     return;
   }
@@ -116,13 +181,24 @@ membersRouter.patch('/:email', needs('admin'), async (req, res) => {
     res.status(403).json({ error: 'Only an owner can change an owner.' });
     return;
   }
-  if (wouldOrphanWorkspace(all, me.tenantId, target, parsed.data.role)) {
+  if (role && wouldOrphanWorkspace(all, me.tenantId, target, role)) {
     res.status(409).json({ error: 'This is the only owner. Make somebody else an owner first.' });
     return;
   }
-  target.role = parsed.data.role;
+  let phoneChange: PhoneChange | undefined;
+  if (parsed.data.phone !== undefined) {
+    const phone = phoneFor(me.tenantId, target.email, parsed.data.phone);
+    if (!phone.ok) {
+      res.status(phone.status).json({ error: phone.error });
+      return;
+    }
+    phoneChange = setPersonPhone(me.tenantId, target.email, phone.phone);
+  }
+  if (role) target.role = role;
   await store.save();
-  res.json({ email: target.email, role: target.role, signedIn: Boolean(target.subject) });
+  // The phone is who answers as this person on WhatsApp: a change to it is logged, and they are told.
+  if (phoneChange) notePhoneChange(phoneChange, me.email);
+  res.json({ email: target.email, ...(target.phone ? { phone: target.phone } : {}), role: target.role, signedIn: Boolean(target.subject) });
 });
 
 membersRouter.delete('/:email', needs('admin'), async (req, res) => {
@@ -187,6 +263,11 @@ membersRouter.patch('/', needs('owner'), async (req, res) => {
   }
   if (domain && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) {
     res.status(400).json({ error: 'That is not a domain.' });
+    return;
+  }
+  // One firm per domain: sign-in takes a stranger into the first firm that opened it, and the second would wait for nobody.
+  if (domain && (store.data.tenants ?? []).some((other) => other.id !== tenant.id && (other.autoJoinDomain ?? '').toLowerCase() === domain)) {
+    res.status(409).json({ error: 'Another firm on this deployment already takes people from that domain.' });
     return;
   }
   if (domain) tenant.autoJoinDomain = domain;

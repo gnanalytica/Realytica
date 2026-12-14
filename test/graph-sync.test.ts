@@ -82,6 +82,25 @@ function touch(project: DdProject, at: string): void {
   project.updatedAt = at;
 }
 
+/**
+ * A save made as a writer without the guard makes it: each project's
+ * document written whatever storage holds now, the last writer's copy
+ * standing. The store's own writes are made only over the copy they read
+ * (`writeShard`); this is what anything else, or an instance from before,
+ * can still do.
+ */
+async function blindly(save: () => Promise<void>): Promise<void> {
+  const blind = mock.method(storage, 'putDocumentIf', async (...args: Parameters<typeof storage.putDocumentIf>) => {
+    await storage.putDocument(args[0], args[1], args[2], args[3]);
+    return (await storage.getDocumentVersioned(args[0], args[1]))!.version;
+  });
+  try {
+    await save();
+  } finally {
+    blind.mock.restore();
+  }
+}
+
 /** A project's document as it is on disk, the store's own key included. */
 async function documentOf(project: DdProject): Promise<DdProject & { storeRevision?: number }> {
   return JSON.parse(await readFile(path.join(dataDir, 'uploads', project.id, 'project.json'), 'utf-8')) as DdProject & { storeRevision?: number };
@@ -512,8 +531,15 @@ describe('what a save waits for, and what an instance offers of what it has read
 
     // B reads the workspace document and is about to write it back. Between
     // the two, A creates a project and saves. B's write then carries the list
-    // as B read it, and the project A created is not in it.
+    // as B read it, and the project A created is not in it. A write made only
+    // if the document is still the one read (`writeCore`) puts A's project on
+    // B's list; one that does not ask, as every write did before and as
+    // anything writing storage by hand still can, loses it.
     const write = storage.writeStore.bind(storage);
+    const blind = mock.method(storage, 'writeStoreIf', async (data: Parameters<typeof storage.writeStoreIf>[0]) => {
+      await storage.writeStore(data);
+      return (await storage.readStoreVersioned())!.version;
+    });
     const reading = deferred();
     const gate = deferred();
     let writes = 0;
@@ -550,6 +576,7 @@ describe('what a save waits for, and what an instance offers of what it has read
       assert.equal(purged.mock.callCount(), 0, 'its graph was not dropped');
     } finally {
       slowed.mock.restore();
+      blind.mock.restore();
       purged.mock.restore();
     }
     const stored = await graph.readProject(created.id);
@@ -797,11 +824,12 @@ describe('a later write the graph store turned away', () => {
       await a!.save();
       const ahead = (await documentOf(p)).storeRevision!;
 
-      // B's clock is right, and B has not read the project since it booted.
+      // B's clock is right, and B has not read the project since it booted. B writes without the guard: one with it
+      // would find A's copy, put its change on it and number its write above A's.
       mock.timers.setTime(now);
       const tower = addAsset(held(b!, p), { name: 'Tower A', assetType: 'Residential tower' });
       touch(held(b!, p), '2026-10-05T10:01:00.000Z');
-      await b!.save();
+      await blindly(() => b!.save());
 
       assert.ok((await documentOf(p)).storeRevision! < ahead, 'the later write carries the lower number');
       assert.ok(await hasNode(p, tower.id), 'and the graph is of the copy the project store keeps all the same');

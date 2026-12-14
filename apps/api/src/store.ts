@@ -10,14 +10,17 @@ import type {
   MemWatermark,
   Tenant,
 } from '@realytica/shared';
-import { deriveHealth, evaluateRevisits, migrateWorkspaceRole, syncAlerts, untakeTell, type ProjectAlert } from '@realytica/shared';
+import { deriveHealth, evaluateRevisits, isE164, migrateWorkspaceRole, normalisePhone, soleFirm, syncAlerts, untakeTell, type ProjectAlert } from '@realytica/shared';
 import type { PromptStoreData } from '@realytica/agents';
 import { storageAdapter } from './storage';
+import { StorageConflict } from './storage/types';
+import { mergeThreeWay } from './storage/merge';
 import type { DeviceRecord, PairCode } from './devices';
 import type { GraphSettlement, GraphSyncRun, OwedGraph } from './graph/sync';
 import type { MemoryLooks } from './graph/mem/sync';
 import type { GraphSyncRefused } from './graph/types';
 import { finishAfterReply } from './runs/background';
+import { membershipIdOf } from './auth/membership-id';
 
 /**
  * The in-memory case store, durably backed by whichever `StorageAdapter` is
@@ -172,6 +175,18 @@ function emptyStore(): StoreData {
  * otherwise, since absent and unusable should land in the same state — the
  * one the owning component treats as "nothing stored yet".
  */
+/**
+ * A row as stored, its phone in the one shape (`phone.ts`): a phone people
+ * are found by is exact or absent. One written by hand is read into that
+ * shape; one that cannot be read as a phone is not kept.
+ */
+function withPhoneHeld<T extends { phone?: string }>(row: T): T {
+  if (row.phone === undefined || isE164(row.phone)) return row;
+  const { phone: written, ...rest } = row;
+  const phone = typeof written === 'string' ? normalisePhone(written) : undefined;
+  return (phone ? { ...rest, phone } : rest) as T;
+}
+
 function normalizeStoreData(loaded: StoreData | null): StoreData {
   if (!loaded) return emptyStore();
   return {
@@ -209,13 +224,16 @@ function normalizeStoreData(loaded: StoreData | null): StoreData {
           // wherever it is read, so there is one place that knows the old
           // names. An unrecognised one becomes a collaborator, which reaches
           // nothing — authorisation data must not fall back to permissive.
-          .map((m) => ({ ...m, role: migrateWorkspaceRole(m.role as string) }))
+          // Every row has its id, the same one on every instance (`membership-id.ts`).
+          .map((m) => withPhoneHeld({ ...m, id: membershipIdOf(m), role: migrateWorkspaceRole(m.role as string) }))
       : undefined,
     grants: Array.isArray(loaded.grants)
-      ? loaded.grants.filter(
-          (g): g is ProjectGrant =>
-            Boolean(g && typeof g.tenantId === 'string' && typeof g.projectId === 'string' && typeof g.email === 'string'),
-        )
+      ? loaded.grants
+          .filter(
+            (g): g is ProjectGrant =>
+              Boolean(g && typeof g.tenantId === 'string' && typeof g.projectId === 'string' && typeof g.email === 'string'),
+          )
+          .map(withPhoneHeld)
       : undefined,
     devices: Array.isArray(loaded.devices)
       ? loaded.devices.filter((d): d is DeviceRecord => Boolean(d && typeof d.id === 'string' && typeof d.tokenHash === 'string' && typeof d.tenantId === 'string'))
@@ -247,10 +265,45 @@ const PROJECT_KEY = 'project.json';
  */
 const REVISION_KEY = 'storeRevision';
 
-/** A project as its document holds it, and the revision the document carried. */
+/** A project as its document holds it, the revision the document carried, and the document's version in storage. */
 interface Shard {
   project: DdProject;
   revision: number;
+  /** The storage version of the document this was read from; see `StorageAdapter.getDocumentVersioned`. */
+  version: string;
+  /** The project as JSON, as it was read: what a later write of it is merged against. */
+  base: string;
+}
+
+/**
+ * A write that could not be made because another person changed the same
+ * thing at the same moment. Answered 409: the page reloads the project and
+ * the person makes their change again on what is there now.
+ */
+export class StoreConflict extends Error {
+  readonly status = 409;
+  constructor(message = 'Somebody else changed this at the same moment. Reload to see their change, then make yours again.') {
+    super(message);
+    this.name = 'StoreConflict';
+  }
+}
+
+/** How many times a write is tried again after storage refused it as stale. */
+const WRITE_ATTEMPTS = 4;
+
+/**
+ * Fields of a project worked out from the rest on every save. Where two
+ * writers both moved one, the merged copy works it out again, so neither
+ * side's value is a conflict. `tell.through` is the last trail line read for
+ * telling people: each side read its own lines, its own are added after
+ * theirs, so its own marker is the one that holds for the merged trail.
+ */
+const DERIVED_FIELDS: ReadonlySet<string> = new Set(['updatedAt', 'health', 'alerts', 'tell.through']);
+
+/** A time strictly after both, so every instance holding either copy sees the merged one as new. */
+function laterThan(a: string, b: string): string {
+  const latest = Math.max(Date.parse(a) || 0, Date.parse(b) || 0);
+  return new Date(Math.max(Date.now(), latest + 1)).toISOString();
 }
 
 /**
@@ -429,6 +482,29 @@ export class Store {
    * them have. A removal waits on it; see `written`.
    */
   private writing = new Map<string, Promise<void>>();
+  /** The copy (its `updatedAt`) each write of a project's document that is out right now is writing. */
+  private outCopy = new Map<string, string>();
+
+  /**
+   * projectId -> how many times the held copy was put back to the stored one
+   * over a change that could not be written (`takeStored`). A save that
+   * began before such a time, and finds its project already "written", was
+   * not: what it was to write went with the held copy, and it says so.
+   */
+  private replaced = new Map<string, number>();
+
+  /**
+   * projectId -> the storage version of the document the held copy came
+   * from, or null when this instance knows there is no document yet. A write
+   * of the project is made only if storage still holds that version; see
+   * `writeShard`. Set only where a stored copy is taken as the held one (or
+   * written from it): a version read beside a held change of this
+   * instance's own would let a stale write through.
+   */
+  private shardVersion = new Map<string, string | null>();
+
+  /** projectId -> the stored copy the held one came from, as JSON: what this instance's change is told apart from. */
+  private shardBase = new Map<string, string>();
 
   /** Load persisted state via the active adapter. Must be awaited once at
    * boot, before any route handler runs — after that, `data` is
@@ -464,7 +540,10 @@ export class Store {
       const byId = new Map<string, DdProject>();
       for (const project of [...(this.data.projects ?? []), ...shards.map(shard => shard.project)]) byId.set(project.id, project);
       this.data.projects = [...byId.values()];
-      for (const shard of shards) this.owe(shard.project, shard.revision);
+      for (const shard of shards) {
+        this.owe(shard.project, shard.revision);
+        if (this.data.projects.includes(shard.project)) this.adopt(shard);
+      }
     }
     this.data.projectIds = undefined;
     // Everything loaded is by definition already persisted, so nothing is
@@ -486,11 +565,12 @@ export class Store {
    * its own boot. Without this, a project refreshed through one instance was
    * missing from the next list another served, and a member added through
    * one was refused by the other. Called before every request; throttled,
-   * and concurrent callers share one read.
+   * and concurrent callers share one read. `force` reads now, for a change
+   * that must see every project there is.
    */
-  async syncIndex(): Promise<void> {
+  async syncIndex(opts: { force?: boolean } = {}): Promise<void> {
     const now = Date.now();
-    if (this.indexSync && now - this.indexSync.at < INDEX_SYNC_INTERVAL_MS) return this.indexSync.promise;
+    if (!opts.force && this.indexSync && now - this.indexSync.at < INDEX_SYNC_INTERVAL_MS) return this.indexSync.promise;
     const promise = this.pullIndex()
       .catch((err: unknown) => {
         console.warn(`[store] could not sync the workspace: ${(err as Error).message}`);
@@ -526,10 +606,12 @@ export class Store {
     const missing = [...stored].filter((id) => !held.has(id));
     const began = this.removalsEnded;
     const shards = (await Promise.all(missing.map((id) => this.readShard(id)))).filter((shard): shard is Shard => shard !== null);
-    for (const { project, revision } of shards) {
+    for (const shard of shards) {
+      const { project, revision } = shard;
       if (!this.mayList(project.id, began) || projects.some((other) => other.id === project.id)) continue;
       projects.push(project);
       this.persistedAt.set(project.id, project.updatedAt);
+      this.adopt(shard);
       this.owe(project, revision);
     }
     /*
@@ -576,6 +658,22 @@ export class Store {
     this.graphGone.add(id);
     this.memoryOwed.delete(id);
     this.memoryKnown.delete(id);
+    this.shardVersion.delete(id);
+    this.shardBase.delete(id);
+  }
+
+  /** The stored copy just taken as the held one: later writes are made over its version and merged against it. */
+  private adopt(shard: Shard): void {
+    this.shardVersion.set(shard.project.id, shard.version);
+    this.shardBase.set(shard.project.id, shard.base);
+  }
+
+  /** Put a stored copy in place of the held object, keeping the object, so every reference to it stays the live one. */
+  private replaceInPlace(held: DdProject, stored: DdProject): void {
+    if (held === stored) return;
+    const target = held as unknown as Record<string, unknown>;
+    for (const key of Object.keys(target)) delete target[key];
+    Object.assign(target, stored);
   }
 
   /**
@@ -649,12 +747,14 @@ export class Store {
     } else if (stored.updatedAt !== held.updatedAt) {
       // A change of this instance's own, not written yet: its save is about to write it.
       if (held.updatedAt !== this.persistedAt.get(id)) return;
-      const target = held as unknown as Record<string, unknown>;
-      for (const key of Object.keys(target)) delete target[key];
-      Object.assign(target, stored);
+      this.replaceInPlace(held, stored);
       this.persistedAt.set(id, stored.updatedAt);
       this.onReplaced?.(held);
+    } else if (held.updatedAt !== this.persistedAt.get(id)) {
+      // The same time, and a change of this instance's own: not the copy stored.
+      return;
     }
+    this.adopt(shard);
     // Newly held, replaced or the same: the copy held is the one storage has.
     this.owe(held, revision);
   }
@@ -691,6 +791,9 @@ export class Store {
   putBack(taken: { project: DdProject; at: number }): void {
     this.removing.delete(taken.project.id);
     this.persistedAt.delete(taken.project.id);
+    // The removal may have taken its document: what storage holds is not known now.
+    this.shardVersion.delete(taken.project.id);
+    this.shardBase.delete(taken.project.id);
     (this.data.projects ?? (this.data.projects = [])).splice(taken.at, 0, taken.project);
   }
 
@@ -826,9 +929,9 @@ export class Store {
   /** One project shard and the revision it was written under, or null when it is absent or unreadable. */
   private async readShard(id: string, strict = false): Promise<Shard | null> {
     try {
-      const bytes = await storageAdapter.getDocument(id, PROJECT_KEY);
-      if (!bytes) return null;
-      const parsed: unknown = JSON.parse(bytes.toString('utf-8'));
+      const held = await storageAdapter.getDocumentVersioned(id, PROJECT_KEY);
+      if (!held) return null;
+      const parsed: unknown = JSON.parse(held.bytes.toString('utf-8'));
       if (typeof parsed !== 'object' || parsed === null) return null;
       const project = parsed as DdProject;
       if (typeof project.id !== 'string') return null;
@@ -840,7 +943,7 @@ export class Store {
       delete document[REVISION_KEY];
       const revision = Number.isSafeInteger(stored) ? (stored as number) : 0;
       if (revision > (this.revisions.get(project.id) ?? 0)) this.revisions.set(project.id, revision);
-      return { project, revision };
+      return { project, revision, version: held.version, base: JSON.stringify(project) };
     } catch (err) {
       if (strict) throw err;
       console.warn(`[store] could not read project ${id}: ${(err as Error).message}`);
@@ -880,12 +983,14 @@ export class Store {
      * a chat turn on one project no longer re-serialises every other
      * project's evidence ledger to disk.
      *
-     * What this does NOT fix, stated plainly so nobody reads more into it:
-     * two concurrent writers on the SAME project still resolve last-writer-
-     * wins. That window is one project and usually one person, and closing it
-     * needs a compare-and-swap the storage adapters do not offer today.
+     * Two writers on the SAME project: each write is made only if storage
+     * still holds the copy the writer started from (`writeShard`). The one
+     * that finds it moved puts its own change on the stored copy and tries
+     * again, or, where both changed the same thing, refuses with a 409.
      */
     const changed = projects.filter(project => this.persistedAt.get(project.id) !== project.updatedAt);
+    // How many times each was put back to the stored copy, as this save began; see `replaced`.
+    const generation = new Map(changed.map(project => [project.id, this.replaced.get(project.id) ?? 0] as const));
     // What a change means for people — alerts raised or cleared, certified
     // reports to revisit — is worked out before the write, so it is saved
     // with the change that caused it.
@@ -893,43 +998,66 @@ export class Store {
     // Who a filing or a decision concerns is written with it too, and what is due to leave the app is taken (`tell.ts`).
     const tell = changed.length ? await import('./tell') : undefined;
     const told = new Map<string, import('./tell').TellOut[]>();
+    const refresh = (project: DdProject): void => {
+      try {
+        evaluateRevisits(project);
+        const fresh = syncAlerts(project);
+        if (fresh.length) raised.set(project.id, [...(raised.get(project.id) ?? []), ...fresh]);
+        // Health reads the alerts, so it is read again once they are settled.
+        project.health = deriveHealth(project);
+      } catch (err) {
+        console.warn(`[store] could not refresh alerts on ${project.id}: ${(err as Error).message}`);
+      }
+    };
     for (const project of changed) {
+      // This very copy is already on its way, by a save that overlaps this one: that save worked out what it means and
+      // took what was due, and writes it. Nothing is taken here that its write would not carry.
+      if (this.outCopy.get(project.id) === project.updatedAt) continue;
       try {
         const due = tell!.tellOnSave(project);
         if (due.length) told.set(project.id, due);
       } catch (err) {
         console.warn(`[store] could not work out who to tell on ${project.id}: ${(err as Error).message}`);
       }
-      try {
-        evaluateRevisits(project);
-        const fresh = syncAlerts(project);
-        if (fresh.length) raised.set(project.id, fresh);
-        // Health reads the alerts, so it is read again once they are settled.
-        project.health = deriveHealth(project);
-      } catch (err) {
-        console.warn(`[store] could not refresh alerts on ${project.id}: ${(err as Error).message}`);
-      }
+      refresh(project);
     }
     for (const project of changed) {
       // Off the list since this save began: it is being removed, or has been, and its document is not written back.
       if (!(this.data.projects ?? []).includes(project)) continue;
-      // See `revisions`. Raised before the write is awaited, so a save that
-      // overlaps this one takes a higher number still.
-      const revision = Math.max((this.revisions.get(project.id) ?? 0) + 1, Date.now());
-      this.revisions.set(project.id, revision);
-      const put = storageAdapter.putDocument(
-        project.id,
-        PROJECT_KEY,
-        Buffer.from(JSON.stringify({ ...project, [REVISION_KEY]: revision })),
-        'application/json',
-      );
+      // This very copy is on its way already, by a save that overlaps this one: that save writes it and answers for it.
+      // It began after this one took what was due, so its copy carries that: what this save took is sent once that
+      // write lands, and given back if it does not.
+      if (this.outCopy.get(project.id) === project.updatedAt) {
+        const due = told.get(project.id);
+        const landing = this.writing.get(project.id);
+        if (due) {
+          finishAfterReply(
+            (async () => {
+              await landing;
+              if (this.persistedAt.get(project.id) === project.updatedAt) await tell!.sendAfterSave(project, due);
+              else untakeTell(project, due.flatMap((message) => message.ids));
+            })(),
+          );
+        }
+        continue;
+      }
+      // After any write of the same document this instance already has out, so the two do not refuse each other.
+      const prior = this.writing.get(project.id);
+      const put = (async () => {
+        await prior;
+        return this.writeShard(project, refresh, generation.get(project.id) ?? 0);
+      })();
       // Said to be on its way until storage answers, with any other write of the same document still out; see `written`.
-      const out: Promise<void> = Promise.allSettled([this.writing.get(project.id), put]).then(() => {
+      const out: Promise<void> = put.then(
+        () => undefined,
+        () => undefined,
+      ).then(() => {
         if (this.writing.get(project.id) === out) this.writing.delete(project.id);
       });
       this.writing.set(project.id, out);
+      let wrote: { revision: number; updatedAt: string } | undefined;
       try {
-        await put;
+        wrote = await put;
       } catch (err) {
         // What was taken to tell people on a project not written is given back: this copy does not say it left, and the next save takes it again.
         for (const unwritten of changed) {
@@ -938,8 +1066,17 @@ export class Store {
         }
         throw err;
       }
-      this.persistedAt.set(project.id, project.updatedAt);
-      this.graphOwed.set(project.id, revision);
+      // Not written: taken off the list meanwhile, or already written by a save that overlapped this one. That save's
+      // copy was made after this one took what was due, so it carries it: it is sent. Off the list, it is given back.
+      if (wrote === undefined) {
+        const due = told.get(project.id);
+        if (due && this.persistedAt.get(project.id) === project.updatedAt) finishAfterReply(tell!.sendAfterSave(project, due));
+        else if (due) untakeTell(project, due.flatMap((message) => message.ids));
+        continue;
+      }
+      // The copy written, which a request may have moved on from while the write was out: that change is the next save's.
+      this.persistedAt.set(project.id, wrote.updatedAt);
+      this.graphOwed.set(project.id, wrote.revision);
       this.memoryOwed.add(project.id);
       // Written, so what was taken to tell people may leave. No reply waits for it, and what cannot be sent is given back.
       const due = told.get(project.id);
@@ -1005,6 +1142,102 @@ export class Store {
   }
 
   /**
+   * Write one project's document, only over the copy this instance's held
+   * one came from. Resolves to the revision written, or nothing when there
+   * was nothing to write: the project was taken off the list meanwhile, or a
+   * save that overlapped this one already wrote this very copy.
+   *
+   * When storage holds another copy, written by another instance since,
+   * this instance's change is put on it (`mergeThreeWay`) and the write is
+   * tried again. Where both changed the same thing, the stored copy becomes
+   * the held one, so this instance is not left holding a change it can never
+   * write, and the save throws `StoreConflict`.
+   *
+   * A project with no known stored copy (created here, or put back after a
+   * failed removal) is written only if storage has none either; if it has
+   * one, there is nothing to merge against, and this write wins as every
+   * write did before.
+   */
+  private async writeShard(project: DdProject, refresh: (project: DdProject) => void, generation: number): Promise<{ revision: number; updatedAt: string } | undefined> {
+    const id = project.id;
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
+      if (!(this.data.projects ?? []).includes(project)) return undefined;
+      if (this.persistedAt.get(id) === project.updatedAt) {
+        // Put back to the stored copy since this save began: the change it was to write is gone, not written.
+        if ((this.replaced.get(id) ?? 0) !== generation) throw new StoreConflict();
+        return undefined;
+      }
+      const expect = this.shardVersion.get(id) ?? null;
+      // See `revisions`. Raised before the write is awaited, so a save that
+      // overlaps this one takes a higher number still.
+      const revision = Math.max((this.revisions.get(id) ?? 0) + 1, Date.now());
+      this.revisions.set(id, revision);
+      const body = JSON.stringify(project);
+      const updatedAt = project.updatedAt;
+      this.outCopy.set(id, updatedAt);
+      try {
+        const version = await storageAdapter.putDocumentIf(
+          id,
+          PROJECT_KEY,
+          Buffer.from(JSON.stringify({ ...project, [REVISION_KEY]: revision })),
+          'application/json',
+          expect,
+        );
+        this.shardVersion.set(id, version);
+        this.shardBase.set(id, body);
+        return { revision, updatedAt };
+      } catch (err) {
+        if (!(err instanceof StorageConflict)) throw err;
+      } finally {
+        if (this.outCopy.get(id) === updatedAt) this.outCopy.delete(id);
+      }
+      const stored = await this.readShard(id, true);
+      if (!stored) {
+        // Gone from storage since: written again, as a project kept here always was.
+        this.shardVersion.set(id, null);
+        continue;
+      }
+      const base = this.shardBase.get(id);
+      if (base === undefined || !this.shardVersion.has(id)) {
+        this.shardVersion.set(id, stored.version);
+        continue;
+      }
+      // The held copy as it is now, not as it was sent: a request on this instance may have changed it while the write
+      // was out, and that change is put on the stored copy too rather than written over.
+      const merged = mergeThreeWay(
+        JSON.parse(base) as Record<string, unknown>,
+        JSON.parse(JSON.stringify(project)) as Record<string, unknown>,
+        stored.project as unknown as Record<string, unknown>,
+        DERIVED_FIELDS,
+      );
+      if (!merged.ok) {
+        console.warn(`[store] project ${id}: ${merged.field} was changed here and by another instance at once; the stored copy stands`);
+        this.takeStored(project, stored);
+        throw new StoreConflict();
+      }
+      const mine = project.updatedAt;
+      this.replaceInPlace(project, merged.value as unknown as DdProject);
+      project.updatedAt = laterThan(mine, stored.project.updatedAt);
+      refresh(project);
+      this.adopt(stored);
+    }
+    // Storage moved under every try: the stored copy stands, and the person tries again.
+    const stored = await this.readShard(id, true);
+    if (stored) this.takeStored(project, stored);
+    throw new StoreConflict();
+  }
+
+  /** The stored copy, taken as the held one in place of a change that could not be written. */
+  private takeStored(held: DdProject, stored: Shard): void {
+    this.replaced.set(held.id, (this.replaced.get(held.id) ?? 0) + 1);
+    this.replaceInPlace(held, stored.project);
+    this.persistedAt.set(held.id, held.updatedAt);
+    this.adopt(stored);
+    this.owe(held, stored.revision);
+    this.onReplaced?.(held);
+  }
+
+  /**
    * The core document: everything that is not a project, plus the index of
    * which shards to load. `projects` is written empty rather than omitted so
    * an older build reading this document finds a shape it understands
@@ -1016,8 +1249,19 @@ export class Store {
    * instance wrote, and the index gains the projects created here and loses
    * the ones removed here, whatever else it names. Writing the whole snapshot
    * on every save was how one instance's save undid another's refresh of the
-   * samples, or its new member. Two instances changing the SAME field still
-   * resolve last-writer-wins.
+   * samples, or its new member.
+   *
+   * The write is made only if the stored document is still the one just
+   * read and merged over. Another instance writing between the read and the
+   * write makes storage refuse it, and the read and merge are done again,
+   * so a member or a project another instance added in that moment is kept.
+   *
+   * A field both this instance and another changed since this one last read
+   * it (members, grants, firms) is merged entry by entry, by id, against
+   * what this instance last read (`mergeThreeWay`): a member another
+   * instance invited stays when this one sets a phone. Only where both
+   * changed the same entry, or a field that is not such a list, does it
+   * still resolve last-writer-wins.
    */
   private async writeCore(live: Set<string>): Promise<void> {
     const mine = coreSnapshot(this.data);
@@ -1026,23 +1270,63 @@ export class Store {
     const removed = [...this.indexed].filter((id) => !live.has(id));
     if (!changed.length && !created.length && !removed.length) return;
 
-    const raw = ((await storageAdapter.readStore()) ?? {}) as StoreData & Record<string, unknown>;
-    const ids = new Set([...(Array.isArray(raw.projectIds) ? raw.projectIds : []), ...created]);
-    for (const id of removed) ids.delete(id);
     const data = this.data as Record<string, unknown>;
-    const merged: Record<string, unknown> = { ...raw };
-    for (const key of changed) merged[key] = data[key];
-    await storageAdapter.writeStore({ ...(merged as StoreData), projects: [], projectIds: [...ids] });
-
-    // What another instance wrote to a field this one left alone is now this one's too.
-    const adopted = normalizeStoreData(merged as StoreData) as Record<string, unknown>;
-    for (const key of mine.keys()) {
-      if (changed.includes(key)) continue;
-      data[key] = key in adopted ? adopted[key] : merged[key];
+    let merged: Record<string, unknown> = {};
+    let ids = new Set<string>();
+    for (let attempt = 0; ; attempt += 1) {
+      // A document that is there and cannot be read throws here rather than reading as absent: written over as absent, it would be lost.
+      const stored = await storageAdapter.readStoreVersioned();
+      const raw = (stored?.data ?? {}) as StoreData & Record<string, unknown>;
+      ids = new Set([...(Array.isArray(raw.projectIds) ? raw.projectIds : []), ...created]);
+      for (const id of removed) ids.delete(id);
+      merged = { ...raw };
+      const theirs = normalizeStoreData(JSON.parse(JSON.stringify(raw)) as StoreData) as Record<string, unknown>;
+      for (const key of changed) merged[key] = this.mergeCoreField(key, data[key], key in theirs ? theirs[key] : raw[key]);
+      try {
+        await storageAdapter.writeStoreIf({ ...(merged as StoreData), projects: [], projectIds: [...ids] }, stored?.version ?? null);
+        break;
+      } catch (err) {
+        if (!(err instanceof StorageConflict)) throw err;
+        if (attempt + 1 >= WRITE_ATTEMPTS) throw new StoreConflict('The workspace was being changed from elsewhere at the same moment. Try again.');
+      }
     }
-    this.coreBaseline = coreSnapshot(this.data);
+
+    // What another instance wrote is now this one's too: a field this one left alone, and what was merged into one it
+    // changed. A field changed here again while the write was out is left as it is: that change is the next save's,
+    // which finds it apart from what was written.
+    const adopted = normalizeStoreData(merged as StoreData) as Record<string, unknown>;
+    const baseline = new Map<string, string>();
+    for (const key of mine.keys()) {
+      const value = key in adopted ? adopted[key] : merged[key];
+      const written = JSON.stringify(value ?? null);
+      baseline.set(key, written);
+      const held = JSON.stringify(data[key] ?? null);
+      if (held !== mine.get(key) || held === written) continue;
+      const list = data[key];
+      // A list is changed in place, so a request holding it holds the live one.
+      if (Array.isArray(list) && Array.isArray(value)) list.splice(0, list.length, ...(value as unknown[]));
+      else data[key] = value;
+    }
+    for (const [key, json] of coreSnapshot(this.data)) if (!baseline.has(key)) baseline.set(key, json);
+    this.coreBaseline = baseline;
     // Of what the index now names, only what this instance holds: see `indexed`.
     this.indexed = new Set([...ids].filter((id) => live.has(id)));
+  }
+
+  /**
+   * A workspace field this instance changed, put on what storage holds now:
+   * its change since it last read the field, merged with another
+   * instance's, entry by entry where it is a list of entries with ids.
+   * Where the two cannot be merged, this instance's stands, as every write
+   * of the field did before.
+   */
+  private mergeCoreField(key: string, mine: unknown, theirs: unknown): unknown {
+    const base = this.coreBaseline.get(key);
+    if (base === undefined || JSON.stringify(theirs ?? null) === base) return mine;
+    const merged = mergeThreeWay({ [key]: JSON.parse(base) as unknown }, { [key]: mine }, { [key]: theirs });
+    if (merged.ok) return merged.value[key];
+    console.warn(`[store] the workspace's ${key} was changed here and by another instance at once; this instance's change stands`);
+    return mine;
   }
 
   /**
@@ -1148,10 +1432,10 @@ export class Store {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const { syncMemory, sweepMemory, MEMORY_SWEEP_MS } = await import('./graph/mem/sync');
     const projects = this.data.projects ?? [];
-    const bootstrap = this.data.tenants?.[0]?.id ?? '';
+    const sole = soleFirm(this.data.tenants) ?? '';
     // Only a copy as stored: a change this instance has not written yet is not in the project store.
     const owed = projects.flatMap((project) =>
-      this.memoryOwed.has(project.id) && this.persistedAt.get(project.id) === project.updatedAt ? [{ project, tenantId: project.tenantId ?? bootstrap }] : [],
+      this.memoryOwed.has(project.id) && this.persistedAt.get(project.id) === project.updatedAt ? [{ project, tenantId: project.tenantId ?? sole }] : [],
     );
     const passed = await syncMemory({
       owed,

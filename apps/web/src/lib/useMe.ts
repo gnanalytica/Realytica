@@ -22,6 +22,11 @@ export interface Me {
   role: WorkspaceRole;
   /** Runs the deployment rather than a workspace in it. */
   operator: boolean;
+  /** Named in REALYTICA_OPERATORS: the Firms page is theirs. */
+  runsDeployment: boolean;
+  /** The firm acting now, and every firm they are in: more than one shows the switcher. */
+  firmName?: string;
+  firms: Array<{ id: string; name: string; role: WorkspaceRole }>;
 }
 
 let cached: Me | null = null;
@@ -33,7 +38,7 @@ async function load(): Promise<Me | null> {
   inFlight ??= api
     .members()
     .then((res) => {
-      cached = res.me;
+      cached = { ...res.me, runsDeployment: Boolean(res.me.runsDeployment), firmName: res.tenant?.name, firms: res.firms ?? [] };
       listeners.forEach((fn) => fn(cached));
       return cached;
     })
@@ -48,6 +53,12 @@ async function load(): Promise<Me | null> {
 export function forgetMe(): void {
   cached = null;
   listeners.forEach((fn) => fn(null));
+}
+
+/** Ask the server again, and tell every screen showing it: after the firms this person is in have changed. */
+export function reloadMe(): void {
+  cached = null;
+  void load();
 }
 
 // A different person signing in must not inherit the last one's role.
