@@ -148,7 +148,7 @@ An owner or a manager opens Integrations › Field Companion, pastes the code Fi
 | `GET /api/integrations/field-companion` | | `{ link, missing }`: `link.linked`, `orgName`, `linkedAt`, `linkedBy`, `lastSyncAt`, `lastSyncOk`, `lastSyncError`, or the last `ended` link; `missing` is a sentence for each setting that is absent |
 | `POST /api/integrations/field-companion/link` | `{ code }` | `201 { link }`. `400` a setting is missing, a code that is not one, or one Field Companion does not know, has used or let expire; `409` already linked; `429` Field Companion asks to wait; `502` it did not answer, or answered wrongly: try again with the same code |
 | `POST /api/integrations/field-companion/resync` | | `{ outcome, link }`: the projects and people sent again now |
-| `POST /api/integrations/field-companion/unlink` | | `{ told, link }`: Field Companion is told with a signed `POST /webhooks/realytica/unlink` and body `{}`; the link ends here whether or not it answered |
+| `POST /api/integrations/field-companion/unlink` | | `{ told, link }`: Field Companion is told with a signed `POST /webhooks/realytica/unlink` and body `{}`; the link ends here whether or not it answered, and where it did not take it, the outbox tells it again (signed by the ended link) until it answers `2xx` or `401` |
 
 ### Signing
 
@@ -206,7 +206,7 @@ Signed, to `{FIELD_COMPANION_URL}/webhooks/realytica/…`:
 
 - `sync`, after a link, on `resync`, and when the firm's projects or people change (looked at every ten minutes, sent at most once a minute): `{ syncId, projects: [{ id, name, reference, stage, address, city, towers: [{ id, name }] }], people: [{ ref, name, phone, firmRole, professionalRole, projectIds }] }`. Only people with a phone are in it.
 - `event`, a notice: `{ eventId, type: "notice", projectId, recipients: ["m:…"], notice: { kind, title, detail, action, url } }`, `detail` at most 300 characters and `action` at most 140. One event a person. Kinds: `paper_filed`, `value_accepted`, `value_changed`, `request_answered`, `alert`, `action_overdue`, `suggestions_waiting`. Whoever is told in Realytica and has a phone is told here too; `suggestions_waiting` goes to each lead or signer once a day while anything waits for them, and at once when somebody else files suggestions. An event is tried at once, then by the ten-minute and daily runs, five times in all; `400`, `404`, `409`, `410`, `413` and `422` are not tried again, and `401` ends the link. The `eventId` is the same on every try.
-- `unlink`, with body `{}`, when the firm unlinks.
+- `unlink`, with body `{}`, when the firm unlinks, signed by the link that ended. Not taken at once, it waits in the outbox and is tried again as an event is (five times in all); `2xx` and `401` are taken. A `401` to anything else ends only the link it was sent for, never one the firm made since.
 
 ### A second firm
 

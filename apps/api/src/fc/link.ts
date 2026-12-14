@@ -14,6 +14,7 @@
 import { envName } from '@realytica/agents';
 import { changeFc, liveLinkOf, readFc, type FcLink } from './documents';
 import { FC_TIMEOUT_MS, FC_URL_ENV, FcNotSet, fcBase, fcBaseRefused, postFc } from './client';
+import { queueUnlink } from './outbox';
 import { endLink, pushSync } from './sync';
 import { open, seal, sealingAvailable } from '../flows/secret-box';
 import { finishAfterReply } from '../runs/background';
@@ -146,6 +147,8 @@ export async function linkFirm(tenantId: string, rawCode: string, by: string, no
  * End a firm's link, from this side. Field Companion is told first; whatever
  * it answers (or if it does not), the link ends here: a firm that unlinks is
  * not kept linked by the other side being down. What it answered is said.
+ * Where it did not take it, it is told again from the outbox until it does,
+ * so it does not keep the firm's people, or refuse the firm's next link.
  */
 export async function unlinkFirm(tenantId: string, by: string, now = new Date()): Promise<{ ended: boolean; told: boolean }> {
   const live = await liveLinkOf(tenantId);
@@ -158,6 +161,7 @@ export async function unlinkFirm(tenantId: string, by: string, now = new Date())
   } catch {
     told = false;
   }
+  if (!told) await queueUnlink(tenantId, live.linkId, now).catch((err: Error) => console.warn(`[fc] could not queue telling Field Companion that ${tenantId} unlinked: ${err.message}`));
   await endLink(tenantId, live.linkId, by, now);
   return { ended: true, told };
 }

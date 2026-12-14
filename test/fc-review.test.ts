@@ -461,3 +461,34 @@ describe('A-1: an act whose write failed for another reason', () => {
     assert.equal((await project(lake.id)).chatProposals.length, before + 1);
   });
 });
+
+describe('XR-2: unlinking while Field Companion does not answer', () => {
+  it('ends the link here at once, and tells Field Companion again from the outbox, signed by the ended link, until it takes it', async () => {
+    const { readFc } = await import('../apps/api/src/fc/documents');
+    const { deliverOutbox } = await import('../apps/api/src/fc/outbox');
+    const { verifyFc } = await import('../apps/api/src/fc/sign');
+    const ended = linkId;
+    answers.set('unlink', [503, 0]);
+    const unlinked = await call('POST', '/api/integrations/field-companion/unlink', { token: owner() });
+    assert.equal(unlinked.status, 200);
+    assert.equal(unlinked.body.told, false);
+    assert.equal(unlinked.body.link.linked, false, 'ended here whatever Field Companion said');
+
+    const queued = (await readFc('fc-outbox')).events.find((event) => event.kind === 'unlink' && event.linkId === ended)!;
+    assert.equal(queued.status, 'pending');
+    const tries = () => sent.filter((held) => held.path === 'unlink' && held.headers['x-rl-link'] === ended);
+    assert.equal(tries().length, 1);
+
+    // The next run: Field Companion is down (a network failure), then takes it.
+    await deliverOutbox({ now: new Date(Date.now() + 2 * 60_000) });
+    assert.equal((await readFc('fc-outbox')).events.find((event) => event.eventId === queued.eventId)!.status, 'pending');
+    await deliverOutbox({ now: new Date(Date.now() + 60 * 60_000) });
+    const held = (await readFc('fc-outbox')).events.find((event) => event.eventId === queued.eventId)!;
+    assert.equal(held.status, 'sent');
+    const last = tries().at(-1)!;
+    assert.equal(last.raw, '{}');
+    assert.deepEqual(verifyFc(SECRET, last.headers['x-rl-timestamp'], last.headers['x-rl-signature'], Buffer.from(last.raw)), { ok: true });
+    await deliverOutbox({ now: new Date(Date.now() + 86_400_000) });
+    assert.equal(tries().length, 3, 'not sent again once taken');
+  });
+});
