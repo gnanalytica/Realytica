@@ -228,6 +228,9 @@ export function statusAnswer(seat: FcSeat, now: Date) {
   const progress = progressSummary(view, now);
   const summary = toProjectSummary(view);
   const names = (rows: MilestoneWatch[]) => capped(rows.map(milestoneRow)).items;
+  const late = schedule.milestones.filter((m) => m.level === 'late');
+  const slipping = schedule.milestones.filter((m) => m.level === 'behind' || m.level === 'slipping');
+  const due = schedule.milestones.filter(dueIn30);
   const cost = costAnswer(view);
   return {
     project: {
@@ -240,10 +243,12 @@ export function statusAnswer(seat: FcSeat, now: Date) {
       projectedCompletion: schedule.projectedCompletion ?? null,
       extensionLikely: schedule.extensionLikely,
     },
+    // Each list is cut at twenty; how many there are in all is counted, for a tile that says "35 late", not "20".
     milestones: {
-      late: names(schedule.milestones.filter((m) => m.level === 'late')),
-      slipping: names(schedule.milestones.filter((m) => m.level === 'behind' || m.level === 'slipping')),
-      dueIn30: names(schedule.milestones.filter(dueIn30)),
+      late: names(late),
+      slipping: names(slipping),
+      dueIn30: names(due),
+      counts: { late: late.length, slipping: slipping.length, dueIn30: due.length },
     },
     cost: cost ? { asAt: cost.asAt, currency: cost.currency, budget: cost.budget, forecast: cost.forecast, variance: cost.variance, lastIssuedReport: cost.report } : null,
     papersOwed: { total: across.papers.owed, byParty: capped(across.papers.parties.map((party) => ({ party: clip(party.party ?? 'Nobody named'), count: party.papers.count }))).items },

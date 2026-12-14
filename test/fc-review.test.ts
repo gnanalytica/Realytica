@@ -559,3 +559,18 @@ describe('XR-7: a firm with more than 200 projects', () => {
     }
   });
 });
+
+describe('XR-8: a project with more late milestones than a list holds', () => {
+  it('says how many there are in all, beside the twenty it lists', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const busy = createProject({ name: 'Many milestones', type: 'residential', location: 'Ring Road', city: 'Kadamba' }, 'RYT-XR8');
+    busy.tenantId = tenantId;
+    addMilestones(busy, Array.from({ length: 35 }, (_, n) => ({ name: `Floor ${n + 1} slab`, weight: 1, plannedFinish: '2026-01-15' })), 'asha@firm.example');
+    store.data.projects!.push(busy);
+    await store.save();
+    const status = await fc('status', { ref: asha, phone: ASHA, projectId: busy.id });
+    assert.equal(status.status, 200, JSON.stringify(status.body));
+    assert.equal(status.body.milestones.late.length, 20);
+    assert.equal(status.body.milestones.counts.late, 35);
+  });
+});
