@@ -667,3 +667,39 @@ describe('RLDI-3 on the web: a save refused on another project', () => {
     assert.match(answer.body.error, /Try again/);
   });
 });
+
+describe('RLSEC-4: the project’s people', () => {
+  it('gives an admin every phone, and anybody else in the firm only their own', async () => {
+    const vera = () => tokenFor('sub-vera', 'vera@firm.example');
+    const byOwner = (await call('GET', `/api/projects/${lake.id}/people`, { token: owner() })).body as { people: Array<{ email: string; phone?: string }>; staff: Array<{ email: string; phone?: string }> };
+    assert.equal(byOwner.people.find((p) => p.email === 'sam@site.example')?.phone, SAM);
+    assert.equal(byOwner.staff.find((p) => p.email === 'vera@firm.example')?.phone, VERA);
+
+    const listed = await call('GET', `/api/projects/${lake.id}/people`, { token: vera() });
+    assert.equal(listed.status, 200);
+    const byViewer = listed.body as typeof byOwner;
+    assert.ok(byViewer.people.length > 0, 'the people are still theirs to read');
+    assert.deepEqual(byViewer.people.filter((p) => p.phone), []);
+    assert.deepEqual(byViewer.staff.filter((p) => p.phone).map((p) => [p.email, p.phone]), [['vera@firm.example', VERA]]);
+  });
+});
+
+describe('Somebody taken out of the firm and put back on the project', () => {
+  it('has their ended grant opened again, with only the reach given now, not refused as already there', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const ended = store.data.grants!.find((held) => held.id === 'grant-gus')!;
+    assert.ok(ended.expiresAt && Date.parse(ended.expiresAt) <= Date.now(), 'ended when they were taken out');
+
+    const added = await call('POST', `/api/projects/${lake.id}/people`, { token: owner(), body: { email: 'gus@site.example', role: 'reviewer' } });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    assert.equal(added.body.id, 'grant-gus', 'the same record, opened again');
+    assert.equal(added.body.expiresAt, undefined);
+    assert.equal(added.body.role, 'reviewer');
+    assert.equal(added.body.allAssessments, false, 'nothing of the reach it had before');
+    assert.equal(added.body.phone, undefined, 'nor the phone it carried');
+    assert.equal(store.data.grants!.filter((held) => held.projectId === lake.id && held.email === 'gus@site.example').length, 1);
+
+    const again = await call('POST', `/api/projects/${lake.id}/people`, { token: owner(), body: { email: 'gus@site.example', role: 'reviewer' } });
+    assert.equal(again.status, 409, 'a grant that is open is still refused twice');
+  });
+});
