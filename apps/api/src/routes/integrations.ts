@@ -28,6 +28,11 @@
  * POST   /api/integrations/endpoints             register an address (secret shown once)
  * DELETE /api/integrations/endpoints/:id         remove one
  * POST   /api/integrations/endpoints/:id/test    send it a test delivery
+ *
+ * GET    /api/integrations/field-companion          the firm's link, and what this deployment lacks for one
+ * POST   /api/integrations/field-companion/link     redeem a code `RL-XXXX-XXXX` from Field Companion
+ * POST   /api/integrations/field-companion/unlink   end the link (Field Companion is told)
+ * POST   /api/integrations/field-companion/resync   send Field Companion the firm's projects and people now
  */
 
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
@@ -54,6 +59,8 @@ import { forgetListeners } from '../integrations/observe';
 import { WebhookUrlRefused, createEndpoint, publicDelivery, publicEndpoint, removeEndpoint, testEndpoint } from '../integrations/webhooks';
 import { finishAfterReply } from '../runs/background';
 import { store } from '../store';
+import { LinkRefused, fcLinkShown, fcMissing, linkFirm, unlinkFirm } from '../fc/link';
+import { pushSync } from '../fc/sync';
 
 export const integrationsRouter = Router();
 
@@ -416,6 +423,64 @@ admin.post(
     }
     forgetListeners();
     res.json({ delivery: publicDelivery(delivery) });
+  }),
+);
+
+/* -------------------------------------------------------------------- */
+/* Field Companion                                                        */
+/* -------------------------------------------------------------------- */
+
+admin.get(
+  '/field-companion',
+  safely(async (req, res) => {
+    const me = principalOf(req);
+    res.json({ link: await fcLinkShown(me.tenantId), missing: fcMissing() });
+  }),
+);
+
+admin.post(
+  '/field-companion/link',
+  safely(async (req, res) => {
+    const me = principalOf(req);
+    const code = z.object({ code: z.string().max(40) }).safeParse(req.body);
+    if (!code.success) {
+      res.status(400).json({ error: 'Paste the code from Field Companion. It looks like RL-XXXX-XXXX.' });
+      return;
+    }
+    try {
+      await linkFirm(me.tenantId, code.data.code, me.email);
+    } catch (err) {
+      if (!(err instanceof LinkRefused)) throw err;
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(201).json({ link: await fcLinkShown(me.tenantId) });
+  }),
+);
+
+admin.post(
+  '/field-companion/unlink',
+  safely(async (req, res) => {
+    const me = principalOf(req);
+    const { ended, told } = await unlinkFirm(me.tenantId, me.email);
+    if (!ended) {
+      res.status(404).json({ error: 'This firm is not linked to Field Companion.' });
+      return;
+    }
+    res.json({ told, link: await fcLinkShown(me.tenantId) });
+  }),
+);
+
+admin.post(
+  '/field-companion/resync',
+  safely(async (req, res) => {
+    const me = principalOf(req);
+    const outcome = await pushSync(me.tenantId, { force: true });
+    if (outcome === 'not_linked' || outcome === 'ended') {
+      res.status(404).json({ error: 'This firm is not linked to Field Companion.' });
+      return;
+    }
+    res.json({ outcome, link: await fcLinkShown(me.tenantId) });
   }),
 );
 
