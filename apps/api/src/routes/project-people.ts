@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
 import { phoneFor, setPersonPhone } from './members';
+import { notePhoneChange, type PhoneChange } from '../phone-change';
 
 /**
  * Who is on this project, and how much of it they get.
@@ -136,8 +137,10 @@ projectPeopleRouter.post('/', needs('admin'), async (req, res) => {
   // The phone is the person's, not this grant's: what was written goes on every record of theirs in the firm, and a
   // grant added without one carries the one they already have.
   const held = members(me.tenantId).find((m) => sameEmail(m.email, email))?.phone;
-  setPersonPhone(me.tenantId, email, phone ? phone.phone : held);
+  const phoneChange = setPersonPhone(me.tenantId, email, phone ? phone.phone : held);
   await store.save();
+  // The phone is who answers as this person on WhatsApp: a change to it is logged, and they are told.
+  if (phoneChange) notePhoneChange(phoneChange, me.email);
   res.status(201).json(grant);
 });
 
@@ -156,16 +159,18 @@ projectPeopleRouter.patch('/:grantId', needs('admin'), async (req, res) => {
     return;
   }
   const { phone: written, ...reach } = parsed.data;
+  let phoneChange: PhoneChange | undefined;
   if (written !== undefined) {
     const phone = phoneFor(me.tenantId, grant.email, written);
     if (!phone.ok) {
       res.status(phone.status).json({ error: phone.error });
       return;
     }
-    setPersonPhone(me.tenantId, grant.email, phone.phone);
+    phoneChange = setPersonPhone(me.tenantId, grant.email, phone.phone);
   }
   patchProjectGrant(grant, { ...reach, expiresAt: reach.expiresAt });
   await store.save();
+  if (phoneChange) notePhoneChange(phoneChange, me.email);
   res.json(grant);
 });
 

@@ -14,6 +14,7 @@ import { store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
 import { isOperator } from '../auth/operator';
 import { membershipIdFor } from '../auth/membership-id';
+import { notePhoneChange, type PhoneChange } from '../phone-change';
 
 /**
  * Who is in this workspace, and what they may do.
@@ -67,11 +68,18 @@ export function phoneFor(
   return { ok: true, phone };
 }
 
-/** Put a phone on a person, on their membership and every grant they hold in the firm. */
-export function setPersonPhone(tenantId: string, email: string, phone: string | undefined): void {
+/**
+ * Put a phone on a person, on their membership and every grant they hold in
+ * the firm. Answers what changed, for `notePhoneChange` once it is saved, or
+ * nothing where the phone was already that.
+ */
+export function setPersonPhone(tenantId: string, email: string, phone: string | undefined): PhoneChange | undefined {
   store.data.memberships ??= [];
   store.data.grants ??= [];
-  setPhoneOf({ memberships: store.data.memberships, grants: store.data.grants }, tenantId, email, phone);
+  const held = [...store.data.memberships, ...store.data.grants].filter((row) => row.tenantId === tenantId && sameEmail(row.email, email));
+  const before = held.find((row) => row.phone)?.phone;
+  const changed = setPhoneOf({ memberships: store.data.memberships, grants: store.data.grants }, tenantId, email, phone);
+  return changed && before !== phone ? { tenantId, email, ...(before ? { before } : {}), ...(phone ? { after: phone } : {}) } : undefined;
 }
 
 membersRouter.get('/', needs('read'), (req, res) => {
@@ -168,16 +176,19 @@ membersRouter.patch('/:email', needs('admin'), async (req, res) => {
     res.status(409).json({ error: 'This is the only owner. Make somebody else an owner first.' });
     return;
   }
+  let phoneChange: PhoneChange | undefined;
   if (parsed.data.phone !== undefined) {
     const phone = phoneFor(me.tenantId, target.email, parsed.data.phone);
     if (!phone.ok) {
       res.status(phone.status).json({ error: phone.error });
       return;
     }
-    setPersonPhone(me.tenantId, target.email, phone.phone);
+    phoneChange = setPersonPhone(me.tenantId, target.email, phone.phone);
   }
   if (role) target.role = role;
   await store.save();
+  // The phone is who answers as this person on WhatsApp: a change to it is logged, and they are told.
+  if (phoneChange) notePhoneChange(phoneChange, me.email);
   res.json({ email: target.email, ...(target.phone ? { phone: target.phone } : {}), role: target.role, signedIn: Boolean(target.subject) });
 });
 
