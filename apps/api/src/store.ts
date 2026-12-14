@@ -1304,6 +1304,11 @@ export class Store {
     throw new StoreConflict();
   }
 
+  /** A project as storage holds it now, without taking it as the held one; null where there is none. Throws when storage cannot be read. */
+  async storedProject(id: string): Promise<DdProject | null> {
+    return (await this.readShard(id, true))?.project ?? null;
+  }
+
   /**
    * Drop a change of this instance's own to a project that a save could not
    * write for a reason other than a conflict (storage failing, say): the

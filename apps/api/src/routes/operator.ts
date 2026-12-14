@@ -264,13 +264,18 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
   const grants = (store.data.grants ?? []).filter((g) => g.tenantId === from && g.projectId === project.id);
   const now = new Date().toISOString();
 
-  // What the move changes, as it was, to be put back if it is not written.
-  const was = {
-    tenantId: project.tenantId,
-    updatedAt: project.updatedAt,
-    trail: project.audit.length,
-    memberships: structuredClone(memberships),
-    grants: structuredClone(store.data.grants ?? []),
+  // Only the rows the move touches, by id, as they were: a save replaces the rows it reads back, so they are found again by id.
+  const grantsWere = grants.map((grant) => ({ id: grant.id, tenantId: grant.tenantId, phone: grant.phone }));
+  const membersAdded: string[] = [];
+  const undoPeople = (): void => {
+    for (const was of grantsWere) {
+      const grant = (store.data.grants ?? []).find((held) => held.id === was.id);
+      if (!grant) continue;
+      grant.tenantId = was.tenantId;
+      if (was.phone) grant.phone = was.phone;
+      else delete grant.phone;
+    }
+    if (membersAdded.length) store.data.memberships = (store.data.memberships ?? []).filter((m) => !(m.tenantId === to.id && m.id && membersAdded.includes(m.id)));
   };
 
   const addedAsCollaborators: string[] = [];
@@ -281,6 +286,7 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
     if (!member) {
       member = { id: membershipIdFor(to.id, grant.email), tenantId: to.id, email: grant.email, role: 'collaborator', invitedBy: me.email, createdAt: now };
       memberships.push(member);
+      membersAdded.push(member.id!);
       addedAsCollaborators.push(grant.email);
     }
     if (!grant.phone) continue;
@@ -298,6 +304,25 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
     || (store.data.grants ?? []).some((g) => g.tenantId === to.id && g.projectId === project.id && sameEmail(g.email, email));
   const teamNotInFirm = (project.team ?? []).map((t) => t.email).filter((email) => !inFirm(email));
 
+  /*
+   * The people first, then the project. Written the other way round, a
+   * project stored under the new firm with its grants still the old firm's
+   * (the workspace write failing after the project's) shut its collaborators
+   * out. People written first and the project not, the people are put back.
+   */
+  if (grants.length) {
+    try {
+      await store.save();
+    } catch (err) {
+      undoPeople();
+      if (err instanceof StoreConflict) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  }
+
   project.tenantId = to.id;
   recordAuditEvent(project, {
     actor: me.email,
@@ -311,21 +336,27 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
       : 'Moved by whoever runs the deployment.',
     at: now,
   });
+  const line = project.audit.at(-1)!.id;
   try {
     await store.save();
   } catch (err) {
-    // Nothing of a move that was not written is left in memory for the next save to write.
-    if (was.tenantId) project.tenantId = was.tenantId;
-    else delete project.tenantId;
-    project.audit.length = was.trail;
-    project.updatedAt = was.updatedAt;
-    store.data.memberships = was.memberships;
-    store.data.grants = was.grants;
-    if (err instanceof StoreConflict) {
-      res.status(409).json({ error: err.message });
-      return;
+    // Written all the same (refused on something else): storage holds the project under the new firm, with this move's line.
+    const stored = await store.storedProject(project.id).catch(() => undefined);
+    const landed = stored?.tenantId === to.id && stored.audit.some((held) => held.id === line);
+    if (!landed) {
+      // Not written: the held copy is put back to the stored one (every other line of its trail kept), and so are the people.
+      await store.revert(project.id).catch(() => undefined);
+      undoPeople();
+      if (grants.length) {
+        await store.save().catch((undo: Error) => console.error(`[operator] the move of ${project.reference} failed and its grants could not be put back in ${fromName}: ${undo.message}`));
+      }
+      if (err instanceof StoreConflict) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
+      throw err;
     }
-    throw err;
+    console.warn(`[operator] ${project.reference} was moved; the save was refused elsewhere: ${(err as Error).message}`);
   }
   // What the project taught memory goes with it: recalled by the firm it is now in, and no longer by the one it left.
   await memoryStore.retag([project.id], to.id).catch((err: Error) => console.warn(`[operator] could not move what ${project.reference} taught memory to ${to.name}: ${err.message}`));

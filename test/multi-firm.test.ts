@@ -327,6 +327,53 @@ describe('moving a project to another firm', () => {
     assert.equal((await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: 'tnt_nowhere' } })).status, 404);
   });
 
+  it('a move whose workspace write fails leaves the project, its grants and its trail as they were, in storage too (RLDI-2)', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const { StorageConflict } = await import('../apps/api/src/storage/types');
+    const storedProject = async () => JSON.parse((await storageAdapter.getDocument(lake, 'project.json'))!.toString('utf-8')) as { tenantId?: string; audit: Array<{ id: string }> };
+    const trail = (await storedProject()).audit.map((line) => line.id);
+    const realCore = storageAdapter.writeStoreIf.bind(storageAdapter);
+    storageAdapter.writeStoreIf = async () => {
+      throw new StorageConflict('The workspace document');
+    };
+    let moved: { status: number; body: any };
+    try {
+      moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+    } finally {
+      storageAdapter.writeStoreIf = realCore;
+    }
+    assert.equal(moved.status, 409, JSON.stringify(moved.body));
+    assert.equal((await storedProject()).tenantId, sukruti, 'not stored under the other firm');
+    assert.deepEqual((await storedProject()).audit.map((line) => line.id), trail);
+    const project = store.data.projects!.find((p) => p.id === lake)!;
+    assert.equal(project.tenantId, sukruti);
+    assert.equal(store.data.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti);
+  });
+
+  it('a move whose project write fails puts its grants back in storage, and keeps every other line of the trail (RLDI-2)', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const lines = () => store.data.projects!.find((p) => p.id === lake)!.audit.map((line) => line.id);
+    const trail = lines();
+    const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+    storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+      if (args[0] === lake && args[1] === 'project.json') throw new Error('storage is down');
+      return realPut(...args);
+    };
+    let moved: { status: number; body: any };
+    try {
+      moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+    } finally {
+      storageAdapter.putDocumentIf = realPut;
+    }
+    assert.equal(moved.status, 500);
+    const core = (await storageAdapter.readStore())!;
+    assert.equal(core.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti, 'the grant is put back in storage');
+    assert.equal(store.data.projects!.find((p) => p.id === lake)!.tenantId, sukruti);
+    assert.deepEqual(lines(), trail, 'the move’s own line is gone, and no other');
+  });
+
   it('takes what the project taught memory with it: recalled by the firm it is now in, not by the one it left (RLDI-1)', async () => {
     const { memoryStore, memoryReadableBy } = await import('../apps/api/src/memory');
     const now = new Date().toISOString();
