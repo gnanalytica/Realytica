@@ -198,19 +198,6 @@ async function readBytes(file: string): Promise<Buffer | null> {
   }
 }
 
-async function writeIf(file: string, bytes: Buffer, expect: string | null, what: string): Promise<string> {
-  return onFile(file, async () => {
-    const held = await readBytes(file);
-    const current = held ? versionOf(held) : null;
-    if (current !== expect) throw new StorageConflict(what);
-    await fsp.mkdir(path.dirname(file), { recursive: true });
-    const tmpFile = `${file}.${process.pid}.tmp`;
-    await fsp.writeFile(tmpFile, bytes);
-    await fsp.rename(tmpFile, file);
-    return versionOf(bytes);
-  });
-}
-
 async function readStoreVersioned(): Promise<{ data: StoreData; version: string } | null> {
   const bytes = await onFile(DATA_FILE, () => readBytes(DATA_FILE));
   if (!bytes) return null;
@@ -221,24 +208,36 @@ async function readStoreVersioned(): Promise<{ data: StoreData; version: string 
 }
 
 async function writeStoreIf(data: StoreData, expect: string | null): Promise<string> {
-  // Through the same queue as `writeStore`, so a plain write and a conditional one never interleave.
-  const run = () => writeIf(DATA_FILE, Buffer.from(JSON.stringify(data, null, 2), 'utf-8'), expect, 'The workspace document');
-  const next = writeQueue.then(run, run);
-  writeQueue = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  return next;
+  // One conditional write at a time compares and writes; the write itself is the adapter's own `writeStore`, looked
+  // up when called, so it goes through the same queue as a plain write and what holds for one holds for the other.
+  return onFile(DATA_FILE, async () => {
+    const held = await readBytes(DATA_FILE);
+    if ((held ? versionOf(held) : null) !== expect) throw new StorageConflict('The workspace document');
+    await filesystemAdapter.writeStore(data);
+    return versionOf(Buffer.from(JSON.stringify(data, null, 2), 'utf-8'));
+  });
 }
 
+/*
+ * A document's conditional read and write go through the adapter's own
+ * `getDocument` and `putDocument`, looked up on the adapter when called,
+ * so what holds for a plain read or write of a document (and what a test
+ * puts in place of one) holds for these too. The compare and the write are
+ * still one step in the file's queue.
+ */
+
 async function getDocumentVersioned(caseId: string, key: string): Promise<{ bytes: Buffer; version: string } | null> {
-  const file = documentPath(caseId, key);
-  const bytes = await onFile(file, () => readBytes(file));
+  const bytes = await onFile(documentPath(caseId, key), () => filesystemAdapter.getDocument(caseId, key));
   return bytes ? { bytes, version: versionOf(bytes) } : null;
 }
 
-async function putDocumentIf(caseId: string, key: string, bytes: Buffer, _contentType: string, expect: string | null): Promise<string> {
-  return writeIf(documentPath(caseId, key), bytes, expect, `The document ${caseId}/${key}`);
+async function putDocumentIf(caseId: string, key: string, bytes: Buffer, contentType: string, expect: string | null): Promise<string> {
+  return onFile(documentPath(caseId, key), async () => {
+    const held = await filesystemAdapter.getDocument(caseId, key);
+    if ((held ? versionOf(held) : null) !== expect) throw new StorageConflict(`The document ${caseId}/${key}`);
+    await filesystemAdapter.putDocument(caseId, key, bytes, contentType);
+    return versionOf(bytes);
+  });
 }
 
 export const filesystemAdapter: StorageAdapter = {

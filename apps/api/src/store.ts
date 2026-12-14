@@ -466,6 +466,8 @@ export class Store {
    * them have. A removal waits on it; see `written`.
    */
   private writing = new Map<string, Promise<void>>();
+  /** The copy (its `updatedAt`) each write of a project's document that is out right now is writing. */
+  private outCopy = new Map<string, string>();
 
   /**
    * projectId -> the storage version of the document the held copy came
@@ -992,6 +994,8 @@ export class Store {
     for (const project of changed) {
       // Off the list since this save began: it is being removed, or has been, and its document is not written back.
       if (!(this.data.projects ?? []).includes(project)) continue;
+      // This very copy is on its way already, by a save that overlaps this one: that save writes it and answers for it.
+      if (this.outCopy.get(project.id) === project.updatedAt) continue;
       // After any write of the same document this instance already has out, so the two do not refuse each other.
       const prior = this.writing.get(project.id);
       const put = (async () => {
@@ -1115,6 +1119,7 @@ export class Store {
       this.revisions.set(id, revision);
       const body = JSON.stringify(project);
       const updatedAt = project.updatedAt;
+      this.outCopy.set(id, updatedAt);
       try {
         const version = await storageAdapter.putDocumentIf(
           id,
@@ -1128,6 +1133,8 @@ export class Store {
         return { revision, updatedAt };
       } catch (err) {
         if (!(err instanceof StorageConflict)) throw err;
+      } finally {
+        if (this.outCopy.get(id) === updatedAt) this.outCopy.delete(id);
       }
       const stored = await this.readShard(id, true);
       if (!stored) {
