@@ -76,6 +76,8 @@ export interface ProjectGrant {
    * staffed before the person has ever signed in.
    */
   email: string;
+  /** Their phone, E.164, the same as on their membership (`phone.ts`). Absent until somebody sets it. */
+  phone?: string;
   role: ProjectRole;
   /** Every assessment on the project, including ones started later. */
   allAssessments: boolean;

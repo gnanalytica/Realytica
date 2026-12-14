@@ -418,6 +418,8 @@ export interface MembersResponse {
   members: Array<{
     email: string;
     name?: string;
+    /** E.164, when somebody has set it. */
+    phone?: string;
     role: WorkspaceRole;
     signedIn: boolean;
     invitedBy?: string;
@@ -467,8 +469,11 @@ export interface FlowEnvelope {
 /** Who is on one project, and the staff who reach it without being named. */
 export interface ProjectPeopleResponse {
   people: Array<ProjectGrant & { name?: string; signedIn: boolean }>;
-  staff: Array<{ email: string; name?: string; role: WorkspaceRole }>;
+  staff: Array<{ email: string; name?: string; phone?: string; role: WorkspaceRole }>;
 }
+
+/** A person's phone as typed: the server reads it into E.164, and empty or null takes it off. */
+type PhoneWritten = { phone?: string | null };
 
 /**
  * What the prompt editor sends when saving.
@@ -526,10 +531,16 @@ export const api = {
 
   members: () => request<MembersResponse>('/members'),
 
-  inviteMember: (email: string, role: WorkspaceRole) =>
-    request<{ email: string; role: WorkspaceRole }>('/members', {
+  inviteMember: (email: string, role: WorkspaceRole, phone?: string) =>
+    request<{ email: string; phone?: string; role: WorkspaceRole }>('/members', {
       method: 'POST',
-      body: JSON.stringify({ email, role }),
+      body: JSON.stringify({ email, role, ...(phone?.trim() ? { phone: phone.trim() } : {}) }),
+    }),
+
+  setMemberPhone: (email: string, phone: string | null) =>
+    request<{ email: string; phone?: string; role: WorkspaceRole }>(`/members/${encodeURIComponent(email)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ phone }),
     }),
 
   setMemberRole: (email: string, role: WorkspaceRole) =>
@@ -600,10 +611,10 @@ export const api = {
 
   projectPeople: (projectId: string) => request<ProjectPeopleResponse>(`/projects/${projectId}/people`),
 
-  addProjectPerson: (projectId: string, body: CreateProjectGrantInput) =>
+  addProjectPerson: (projectId: string, body: CreateProjectGrantInput & PhoneWritten) =>
     request<ProjectGrant>(`/projects/${projectId}/people`, { method: 'POST', body: JSON.stringify(body) }),
 
-  setProjectPersonReach: (projectId: string, grantId: string, body: Partial<CreateProjectGrantInput>) =>
+  setProjectPersonReach: (projectId: string, grantId: string, body: Partial<CreateProjectGrantInput> & PhoneWritten) =>
     request<ProjectGrant>(`/projects/${projectId}/people/${grantId}`, {
       method: 'PATCH',
       body: JSON.stringify(body),

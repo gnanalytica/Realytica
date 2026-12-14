@@ -10,7 +10,7 @@ import type {
   MemWatermark,
   Tenant,
 } from '@realytica/shared';
-import { deriveHealth, evaluateRevisits, migrateWorkspaceRole, soleFirm, syncAlerts, untakeTell, type ProjectAlert } from '@realytica/shared';
+import { deriveHealth, evaluateRevisits, isE164, migrateWorkspaceRole, normalisePhone, soleFirm, syncAlerts, untakeTell, type ProjectAlert } from '@realytica/shared';
 import type { PromptStoreData } from '@realytica/agents';
 import { storageAdapter } from './storage';
 import { StorageConflict } from './storage/types';
@@ -174,6 +174,18 @@ function emptyStore(): StoreData {
  * otherwise, since absent and unusable should land in the same state — the
  * one the owning component treats as "nothing stored yet".
  */
+/**
+ * A row as stored, its phone in the one shape (`phone.ts`): a phone people
+ * are found by is exact or absent. One written by hand is read into that
+ * shape; one that cannot be read as a phone is not kept.
+ */
+function withPhoneHeld<T extends { phone?: string }>(row: T): T {
+  if (row.phone === undefined || isE164(row.phone)) return row;
+  const { phone: written, ...rest } = row;
+  const phone = typeof written === 'string' ? normalisePhone(written) : undefined;
+  return (phone ? { ...rest, phone } : rest) as T;
+}
+
 function normalizeStoreData(loaded: StoreData | null): StoreData {
   if (!loaded) return emptyStore();
   return {
@@ -211,13 +223,15 @@ function normalizeStoreData(loaded: StoreData | null): StoreData {
           // wherever it is read, so there is one place that knows the old
           // names. An unrecognised one becomes a collaborator, which reaches
           // nothing — authorisation data must not fall back to permissive.
-          .map((m) => ({ ...m, role: migrateWorkspaceRole(m.role as string) }))
+          .map((m) => withPhoneHeld({ ...m, role: migrateWorkspaceRole(m.role as string) }))
       : undefined,
     grants: Array.isArray(loaded.grants)
-      ? loaded.grants.filter(
-          (g): g is ProjectGrant =>
-            Boolean(g && typeof g.tenantId === 'string' && typeof g.projectId === 'string' && typeof g.email === 'string'),
-        )
+      ? loaded.grants
+          .filter(
+            (g): g is ProjectGrant =>
+              Boolean(g && typeof g.tenantId === 'string' && typeof g.projectId === 'string' && typeof g.email === 'string'),
+          )
+          .map(withPhoneHeld)
       : undefined,
     devices: Array.isArray(loaded.devices)
       ? loaded.devices.filter((d): d is DeviceRecord => Boolean(d && typeof d.id === 'string' && typeof d.tokenHash === 'string' && typeof d.tenantId === 'string'))

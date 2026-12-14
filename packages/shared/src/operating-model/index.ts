@@ -29,6 +29,7 @@ export * from './project-graph';
 export * from './project-search';
 export * from './file-match';
 export * from './tenancy';
+export * from './phone';
 export * from './project-access';
 export * from './project-view';
 export * from './my-work';

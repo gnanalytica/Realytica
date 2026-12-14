@@ -31,6 +31,7 @@ export default function Members() {
   const { data, error, loading, refresh } = useAsync(() => api.members(), []);
   const toast = useToast();
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [role, setRole] = useState<WorkspaceRole>('staff');
   const [busy, setBusy] = useState(false);
 
@@ -82,6 +83,14 @@ export default function Members() {
                   placeholder="name@firm.in"
                 />
               </Field>
+              <Field label="Phone" hint="Optional. For WhatsApp through Field Companion." className="w-48">
+                <Input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+91 98000 00000"
+                />
+              </Field>
               <Field label="Role" hint={WORKSPACE_ROLE_HINT[role]}>
                 <Select value={role} onChange={(e) => setRole(e.target.value as WorkspaceRole)} className="w-40">
                   {WORKSPACE_ROLES.filter((r) => r !== 'owner' || mayOwn).map((r) => (
@@ -94,8 +103,9 @@ export default function Members() {
                 disabled={busy || !email.trim()}
                 onClick={() =>
                   void run(`Invited ${email.trim()}`, async () => {
-                    await api.inviteMember(email.trim(), role);
+                    await api.inviteMember(email.trim(), role, phone);
                     setEmail('');
+                    setPhone('');
                   })
                 }
               >
@@ -119,6 +129,7 @@ export default function Members() {
                   <p className="text-[13px] font-medium text-ink">{m.name ?? m.email}</p>
                   <p className="text-[12px] text-ink-muted">
                     {m.name ? `${m.email} · ` : ''}
+                    {m.phone && !mayAdmin ? `${m.phone} · ` : ''}
                     {m.signedIn
                       ? m.lastSeenAt
                         ? `last seen ${formatWhen(m.lastSeenAt)}`
@@ -127,6 +138,20 @@ export default function Members() {
                   </p>
                 </div>
                 <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
+                  {mayAdmin ? (
+                    <PhoneInput
+                      // Mounted afresh when the saved phone changes, so the field shows it as the server wrote it.
+                      key={`${m.email}|${m.phone ?? ''}`}
+                      email={m.email}
+                      phone={m.phone}
+                      disabled={busy}
+                      onSave={(value) =>
+                        void run(value ? `Phone saved for ${m.email}` : `Phone taken off ${m.email}`, () =>
+                          api.setMemberPhone(m.email, value || null),
+                        )
+                      }
+                    />
+                  ) : null}
                   {mayAdmin && !(m.role === 'owner' && !mayOwn) ? (
                     <Select
                       value={m.role}
@@ -198,5 +223,43 @@ export default function Members() {
         </Card>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * A member's phone, saved when the field is left or Enter is pressed. The
+ * server reads what is typed (spaces, a 10-digit Indian number) into one
+ * shape, and refuses a phone that is already somebody else's in this
+ * workspace. Empty takes it off.
+ */
+function PhoneInput({
+  email,
+  phone,
+  disabled,
+  onSave,
+}: {
+  email: string;
+  phone?: string;
+  disabled: boolean;
+  onSave: (value: string) => void;
+}) {
+  const [value, setValue] = useState(phone ?? '');
+  const save = () => {
+    if (value.trim() !== (phone ?? '')) onSave(value.trim());
+  };
+  return (
+    <Input
+      type="tel"
+      aria-label={`Phone for ${email}`}
+      value={value}
+      disabled={disabled}
+      placeholder="Phone"
+      className="w-40"
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') save();
+      }}
+    />
   );
 }

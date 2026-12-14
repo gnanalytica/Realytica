@@ -137,6 +137,8 @@ export interface Membership {
   subject?: string;
   email: string;
   name?: string;
+  /** Their phone, E.164 (`phone.ts`). One phone is one person in a firm. Absent until somebody sets it. */
+  phone?: string;
   role: WorkspaceRole;
   invitedBy?: string;
   createdAt: string;
