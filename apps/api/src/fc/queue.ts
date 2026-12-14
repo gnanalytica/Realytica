@@ -49,6 +49,11 @@ export interface QueueItem {
   department: DepartmentKey;
   ownerRef: string | null;
   ownerName: string | null;
+  /**
+   * Held by somebody the firm's people on WhatsApp do not name: a contractor typed on the row, a member with no phone, a
+   * name two people answer to. `ownerRef` is null then and `ownerName` says who; the row is not free. Absent otherwise.
+   */
+  ownerOutside?: true;
   place: string | null;
   due?: string;
   severity?: string;
@@ -87,6 +92,7 @@ export function queueItemsOf(seat: FcSeat & { complete: boolean }, people: reado
       department: FC_ASSIGN_DEPARTMENT,
       ownerRef: row.ownerRef,
       ownerName: row.ownerName ? clip(row.ownerName, 200) : null,
+      ...(row.ownerRef === null && row.ownerName ? { ownerOutside: true as const } : {}),
       place: null,
       ...(row.due ? { due: row.due } : {}),
       ...(row.severity ? { severity: row.severity } : {}),

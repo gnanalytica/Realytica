@@ -166,6 +166,19 @@ describe('suggesting who holds a row', () => {
     assert.equal(p.chatProposals.find((held) => held.id === out.card.id)!.status, 'proposed');
   });
 
+  it('accepts a second change that gives the row to the person who holds it now as done, not refused', () => {
+    const { p, action } = project();
+    const one = ownerSuggestion(p, { ...base, kind: 'action', rowId: action, ownerRef: 'm:mem_ravi', expectOwnerRef: 'm:mem_asha', id: 'prp_fc_000000000000000000000003' });
+    const two = ownerSuggestion(p, { ...base, kind: 'action', rowId: action, ownerRef: 'm:mem_ravi', expectOwnerRef: 'm:mem_asha', id: 'prp_fc_000000000000000000000004' });
+    assert.ok(one.outcome === 'suggested' && two.outcome === 'suggested');
+    p.chatProposals.push(one.card, two.card);
+    commitChatProposal(p, one.card.id, LEAD);
+    const given = p.actions[0]!.updatedAt;
+    assert.equal(commitChatProposal(p, two.card.id, LEAD).recordId, action);
+    assert.deepEqual([p.actions[0]!.owner, two.card.status], ['Ravi Kumar', 'committed']);
+    assert.equal(p.actions[0]!.updatedAt, given, 'the row is not given again');
+  });
+
   it('leaves every other change to a row as it was', () => {
     const { p, finding } = project();
     p.chatProposals.push({ id: 'prp_sev', kind: 'patch_record', title: 'Grade', rationale: '', impact: '', status: 'proposed', payload: { register: 'finding', recordId: finding, severity: 'critical' }, createdAt: '2026-12-14T06:00:00.000Z', createdBy: LEAD });

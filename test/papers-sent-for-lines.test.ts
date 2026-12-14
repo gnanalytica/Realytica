@@ -24,6 +24,7 @@ import {
   foldFileName,
   matchFilesToEvidence,
   namesShareEnough,
+  OWED_KEY_MOST,
   openOwedLine,
   owedPaperLines,
   owedPaperMatches,
@@ -205,6 +206,26 @@ describe('matching a paper to the lines owed, by name', () => {
     assert.equal(candidates.filter((candidate) => candidate.title === 'Site photographs').length, 1);
     assert.equal(candidates[0]?.sure, true);
   });
+
+  it('offers a document two departments’ checks expect through the line the person may send it for', () => {
+    const p = project();
+    ensureWorkstreamChecks(p, ['legal.title'], LEAD);
+    const photos = owedPaperLines(p).filter((line) => line.title === 'Site photographs');
+    assert.deepEqual([...new Set(photos.map((line) => line.department))].sort(), ['construction', 'legal'], 'the fixture lists it in two departments');
+    const first = photos[0]!.department!;
+    const other = first === 'legal' ? 'construction' : 'legal';
+    const { candidates } = owedPaperMatches(p, ['Site photographs.pdf'], { now: NOW, mayEdit: (department) => department === other });
+    assert.deepEqual(candidates.map((candidate) => [candidate.title, candidate.department, candidate.sure]), [['Site photographs', other, true]]);
+    assert.equal(openOwedLine(p, candidates[0]!.key).ok, true, 'and the key it offers is one a paper can be sent for');
+  });
+
+  it('offers no line whose key is longer than Field Companion keeps', () => {
+    const p = worked();
+    p.checklist!.find((item) => item.title === 'Pour cards for the raft')!.id = `chk_${'x'.repeat(OWED_KEY_MOST)}`;
+    assert.ok(!owedPaperLines(p).some((line) => line.key.length > OWED_KEY_MOST));
+    assert.deepEqual(owedPaperMatches(p, ['Pour cards for the raft.pdf'], { now: NOW }).candidates, []);
+    assert.deepEqual(openOwedLine(p, `l:chk_${'x'.repeat(OWED_KEY_MOST)}`), { ok: false, refused: 'not_found' });
+  });
 });
 
 describe('the name helpers it shares with the checklist', () => {
@@ -257,6 +278,23 @@ describe('answering the line when the paper is accepted', () => {
     const { recordId } = commitChatProposal(p, card.id, LEAD);
     const request = p.requests!.find((held) => held.id === id)!;
     assert.deepEqual([request.status, request.answeredByEvidenceId], ['answered', recordId]);
+  });
+
+  it('files a paper as a row of its own where another paper filled the row a check expects since', () => {
+    const p = project();
+    ensureWorkstreamChecks(p, ['legal.title'], LEAD);
+    const opened = openOwedLine(p, owedPaperLines(p).find((line) => line.title === 'Boundary survey')!.key);
+    assert.ok(opened.ok);
+    const first = sentCard(p, { title: 'Boundary survey', owed: opened.owed, evidenceId: opened.expectedEvidenceId });
+    const second = sentCard(p, { title: 'Boundary survey 2', owed: opened.owed, evidenceId: opened.expectedEvidenceId });
+    second.payload.storageKey = 'fc-doc-fedcba9876543210fedcba98.pdf';
+    assert.equal(commitChatProposal(p, first.id, LEAD).recordId, opened.expectedEvidenceId);
+    const rows = p.evidence.length;
+    const { recordId } = commitChatProposal(p, second.id, LEAD);
+    assert.notEqual(recordId, opened.expectedEvidenceId);
+    assert.equal(p.evidence.length, rows + 1);
+    assert.deepEqual(p.evidence.find((row) => row.id === opened.expectedEvidenceId)!.attachments.map((a) => a.storageKey), ['fc-doc-0123456789abcdef01234567.pdf']);
+    assert.deepEqual(p.evidence.find((row) => row.id === recordId)!.attachments.map((a) => a.storageKey), ['fc-doc-fedcba9876543210fedcba98.pdf']);
   });
 
   it('fills the row a check expects, adding none', () => {

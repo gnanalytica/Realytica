@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { addChecklistItems, addRequest, createProject, ensureWorkstreamChecks, owedPaperLines, receiveChecklistItem, type DdProject } from '@realytica/shared';
+import { addChecklistItems, addRequest, createProject, ensureWorkstreamChecks, openOwedLine, owedPaperLines, receiveChecklistItem, type DdProject } from '@realytica/shared';
 import { as, fc, fileRef, media, project, settle, start, stop } from './fc-batch2-harness';
 
 let tower: DdProject;
@@ -138,6 +138,7 @@ describe('act op document', () => {
     const big = { ...fileRef('big.pdf'), sizeBytes: 15 * 1024 * 1024 + 1 };
     assert.deepEqual(await send('cora', 'doc-big', { file: big }), { status: 413, body: { error: 'too_large' } });
     assert.equal((await send('cora', 'doc-extra', { file: fileRef('x.pdf'), body: 'a replayed message' })).status, 400, 'a key the op does not have is refused');
+    assert.equal((await send('cora', 'doc-media-id', { file: { ...fileRef('y.pdf'), fcMediaId: '../../etc/passwd' } })).status, 400, 'Field Companion’s id of a file is a uuid');
   });
 
   it('a lead accepts it on WhatsApp: the paper is filed with its file, and the line it was sent for is in hand', async () => {
@@ -250,6 +251,9 @@ describe('papers_owed', () => {
     assert.ok(papers.some((paper) => paper.key?.startsWith('c:')), 'a document the checks expect has its key too');
     assert.ok(papers.every((paper) => !paper.key?.startsWith('f:')));
     assert.ok(papers.every((paper) => paper.standing === undefined || ['not_asked', 'asked', 'answered', 'partial'].includes(paper.standing)));
+    // Every key it gives is one a paper can be sent for, as `document` reads `owedKey`.
+    const p = await project(tower.id);
+    for (const paper of papers) if (paper.key) assert.ok(openOwedLine(p, paper.key).ok && paper.key.length <= 400, paper.key);
     // A grant holder's copy holds no list of the firm's, and is read as they are shown it.
     const sam = await fc('papers_owed', { ...as('sam'), projectId: tower.id });
     assert.equal(sam.status, 200);

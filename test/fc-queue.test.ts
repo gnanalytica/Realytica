@@ -51,8 +51,10 @@ describe('queue', () => {
     assert.deepEqual(Object.keys(action).sort(), ['department', 'due', 'id', 'kind', 'mayDecide', 'ownerName', 'ownerRef', 'place', 'projectId', 'severity', 'status', 'title', 'url', 'version']);
     assert.deepEqual([action.kind, action.ownerRef, action.ownerName, action.due, action.department, action.mayDecide], ['action', refs.ravi, 'Ravi Kumar', '2026-12-20', 'construction', true]);
     const risk = items.find((item) => item.id === ids.risk)!;
-    assert.deepEqual([risk.ownerRef, risk.ownerName], [null, 'site contractor'], 'a name that is nobody of the firm’s');
-    assert.equal(items.find((item) => item.id === ids.finding)!.ownerRef, null);
+    assert.deepEqual([risk.ownerRef, risk.ownerName, risk.ownerOutside], [null, 'site contractor', true], 'a name that is nobody of the firm’s: held, not free');
+    const finding = items.find((item) => item.id === ids.finding)!;
+    assert.deepEqual([finding.ownerRef, finding.ownerName, finding.ownerOutside], [null, null, undefined], 'held by nobody');
+    assert.equal(action.ownerOutside, undefined);
     assert.ok(!items.some((item) => item.id === ids.closed), 'a closed row is not listed');
     const paper = items.find((item) => item.kind === 'paper_owed')!;
     assert.match(paper.id, /^l:/);
@@ -129,6 +131,39 @@ describe('act op assign', () => {
     assert.equal(refused.body.error, 'conflict');
     assert.equal((await project(tower.id)).chatProposals.length, cards);
     assert.deepEqual(await assign('asha', 'assign-stale', { kind: 'action', rowId: ids.action, ownerRef: refs.cora, expectOwnerRef: null }), refused, 'kept as the request’s answer');
+  });
+
+  it('met by somebody else’s change at the same moment is 503, keeps nothing, and the same request is done when sent again', async () => {
+    const { store, StoreConflict } = await import('../apps/api/src/store');
+    const { readFc } = await import('../apps/api/src/fc/documents');
+    const real = store.save;
+    store.save = async () => {
+      store.save = real;
+      throw new StoreConflict();
+    };
+    const body = { kind: 'action', rowId: ids.sams, ownerRef: refs.ravi, expectOwnerRef: refs.sam };
+    try {
+      const busy = await assign('asha', 'assign-store-conflict', body);
+      assert.deepEqual([busy.status, busy.body.error], [503, 'unavailable'], 'not a 409, which says somebody else holds the row');
+    } finally {
+      store.save = real;
+    }
+    assert.equal((await readFc('fc-acts')).acts.some((act) => act.key.endsWith('/assign-store-conflict')), false, 'no answer and no claim kept');
+    const done = await assign('asha', 'assign-store-conflict', body);
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.match(done.body.suggestionId, /^prp_fc_/);
+  });
+
+  it('refuses a request id that named a card of another op, and keeps the refusal', async () => {
+    const paper = await fc('act', { ...as('asha'), requestId: 'reg-then-assign', op: 'register', projectId: tower.id, kind: 'action', title: 'Call the crane supplier' });
+    assert.equal(paper.status, 200, JSON.stringify(paper.body));
+    const { changeFc } = await import('../apps/api/src/fc/documents');
+    await changeFc('fc-acts', (doc) => {
+      doc.acts = doc.acts.filter((act) => !act.key.endsWith('/reg-then-assign'));
+    });
+    const reused = await assign('asha', 'reg-then-assign', { kind: 'risk', rowId: ids.risk, ownerRef: refs.ravi, expectOwnerRef: null });
+    assert.deepEqual([reused.status, reused.body.error], [422, 'request_reused']);
+    assert.equal((await project(tower.id)).chatProposals.filter((card) => card.id === paper.body.suggestionId).length, 1);
   });
 
   it('says so where the person holds the row already', async () => {

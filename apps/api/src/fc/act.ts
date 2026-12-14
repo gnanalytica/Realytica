@@ -128,6 +128,12 @@ function mayEditConstruction(seat: ActSeat): void {
   mayEditDepartment(seat, 'construction');
 }
 
+/**
+ * A card is named by its request, whatever the op. A request id that named a card of another kind was used for something
+ * else: refused and kept, rather than answer with that card or put a second card by the same name beside it.
+ */
+const requestReused = (): ActRefused => new ActRefused(422, 'request_reused', 'That request id was used for something else.');
+
 const keyHash = (seat: ActSeat): string => createHash('sha256').update(`${seat.person.tenantId}/${seat.person.ref}/${seat.requestId}`).digest('hex').slice(0, 24);
 
 /** How long, and how many, requests are remembered on a project: past any retry of Field Companion's. */
@@ -333,7 +339,9 @@ export function actRegister(
         : createChatProposal('add_action', `Add action: ${title}`, rationale, 'Creates an open action on the register when a person accepts this.', { title, kind: 'clarification', owner: input.owner ?? seat.person.email, priority: severity, description: detail, ...(input.due ? { dueDate: input.due } : {}) } satisfies CreateActionInput, author, { said });
   // Named by the request, so the same request done twice (its answer lost after the write) finds its row already there.
   card.id = `prp_fc_${keyHash(seat)}`;
-  if ((seat.project.chatProposals ?? []).some((held) => held.id === card.id)) {
+  const named = (seat.project.chatProposals ?? []).find((made) => made.id === card.id);
+  if (named && named.kind !== card.kind) throw requestReused();
+  if (named) {
     return { answer: { suggestionId: card.id, url: projectUrl(seat.project.id, REGISTER_PANE[input.kind]) }, suggested: [] };
   }
   seat.project.chatProposals = [...(seat.project.chatProposals ?? []), card];
@@ -408,6 +416,7 @@ export function planDocument(seat: ActSeat, input: Pick<DocumentInput, 'departme
   if (!seat.complete) throw new ActRefused(403, 'not_allowed', 'A collaborator sends papers in reply to a request.');
   mayWrite(seat);
   const held = (seat.project.chatProposals ?? []).find((card) => card.id === paperCardId(seat));
+  if (held && held.kind !== 'file_evidence') throw requestReused();
   if (held) {
     const department = (typeof held.payload.department === 'string' ? held.payload.department : DOCUMENT_DEPARTMENT) as DepartmentKey;
     mayEditDepartment(seat, department);
@@ -505,7 +514,10 @@ export function actAssign(
   mayEditDepartment(seat, FC_ASSIGN_DEPARTMENT);
   const url = projectUrl(seat.project.id, ASSIGN_PANE[input.kind]);
   const made = ownerSuggestion(seat.project, { ...input, actor: authorOf(seat.person), people, by: personName(seat.person), view: seat.view, id: paperCardId(seat) });
-  if (made.outcome === 'held') return { answer: { suggestionId: made.card.id, url }, suggested: [] };
+  if (made.outcome === 'held') {
+    if (made.card.kind !== 'patch_record' || typeof made.card.payload?.owner !== 'string') throw requestReused();
+    return { answer: { suggestionId: made.card.id, url }, suggested: [] };
+  }
   if (made.outcome === 'unchanged') return { answer: { suggestionId: null, unchanged: true, url }, suggested: [] };
   if (made.outcome === 'not_found') throw new ActRefused(404, 'not_found', `No such ${input.kind} on this project.`);
   if (made.outcome === 'unknown_person') throw new ActRefused(422, 'unknown_person', 'That person is not one of the firm’s people on WhatsApp.');

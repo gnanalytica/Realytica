@@ -305,7 +305,8 @@ const SEVERITY = z.enum(['low', 'medium', 'high', 'critical']);
 /** A file named by a signed address in Field Companion's storage (§9.1). Its size is checked against the op's limit when it is fetched. */
 const FILE_REF = z
   .object({
-    fcMediaId: z.string().min(1).max(100),
+    // Field Companion's id of the file, a uuid: the one value of the call that is logged.
+    fcMediaId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
     url: z.string().min(1).max(2000),
     expiresAt: z.string().min(1).max(40),
     contentType: z.string().min(1).max(120),
@@ -541,6 +542,9 @@ fcRouter.post(
           // Somebody changed the project at the same moment: nothing is kept, and the same request may be sent again.
           await store.pullFresh(body.projectId).catch(() => undefined);
           await dropPaper();
+          // On `assign` a 409 says the row is held by somebody the board did not show, which is final. A store conflict
+          // there is answered 503, which Field Companion sends again as it is, so the two are never read as each other.
+          if (body.op === 'assign') return unkept(503, { error: 'unavailable', detail: err.message });
           return unkept(409, { error: 'conflict', detail: err.message });
         }
         if (!(err instanceof ActRefused)) {

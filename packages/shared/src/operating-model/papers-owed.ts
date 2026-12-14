@@ -486,6 +486,13 @@ export function papersHeldAt(lines: readonly PaperLine[]): PapersPlace | undefin
 /* A paper sent for a line                                               */
 /* ==================================================================== */
 
+/**
+ * The longest key a line is offered by. Field Companion keeps a key of at most this many characters and sends it back as
+ * the line a paper is for. A document the checks expect is keyed by its section and title, which can run past it: such a
+ * line is not offered, rather than one the paper could never be sent for.
+ */
+export const OWED_KEY_MOST = 400;
+
 /** A line a paper sent from outside can answer, with which record it rides on and whether it is still owed. */
 export type OwedPaperLine = PaperLine & { line: OwedRef['line']; open: boolean };
 
@@ -509,6 +516,7 @@ export function owedPaperLines(view: DdProject, opts: { now?: string; outside?: 
     const kind = line.key.slice(0, 2);
     if (kind !== 'l:' && kind !== 'r:' && kind !== 'c:') continue;
     if (kind === 'c:' && !line.requirement?.evidenceId) continue;
+    if (line.key.length > OWED_KEY_MOST) continue;
     out.push({ ...line, line: kind[0] as OwedRef['line'], open: line.standing !== 'in_hand' && line.standing !== 'assumed' });
   }
   return out;
@@ -585,14 +593,17 @@ export function owedPaperMatches(
 ): { candidates: PaperCandidate[]; more: number } {
   const given = names.map((name) => name.trim()).filter(Boolean);
   // A document two checks expect is one row, listed under each: it is offered once, by the first.
+  // Of its lines, the first the person may send a paper for stands for it, else the first: a row two departments' checks
+  // expect is offered through the one the person works in, whichever check listed it first.
+  const mayEdit = opts.mayEdit ?? (() => true);
   const rowOf = (line: OwedPaperLine): string => (line.line === 'c' ? `e:${line.requirement!.evidenceId}` : line.key);
-  const seen = new Set<string>();
-  const open: OwedPaperLine[] = [];
+  const byRow = new Map<string, OwedPaperLine>();
   for (const line of owedPaperLines(project, { now: opts.now, outside: opts.outside })) {
-    if (!line.open || seen.has(rowOf(line))) continue;
-    seen.add(rowOf(line));
-    open.push(line);
+    if (!line.open) continue;
+    const held = byRow.get(rowOf(line));
+    if (!held || (!mayEdit(held.department) && mayEdit(line.department))) byRow.set(rowOf(line), line);
   }
+  const open = [...byRow.values()];
   if (!given.length || !open.length) return { candidates: [], more: 0 };
 
   const folded = new Set(given.flatMap((name) => [foldPaperName(name), foldFileName(name)]).filter(Boolean));
@@ -610,7 +621,6 @@ export function owedPaperMatches(
     }
   }
 
-  const mayEdit = opts.mayEdit ?? (() => true);
   const offered = open
     .filter((line) => (sure.has(line.key) || score.has(line.key)) && mayEdit(line.department))
     .sort(

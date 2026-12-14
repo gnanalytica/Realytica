@@ -79,6 +79,7 @@ import { documentTypeOfKind, kindAsRead, setDocumentWorkstream } from './vault';
 import { shownWords } from './chat-places';
 import { asksAQuestion, readInstruction, wordsOf } from './instruction';
 import { setProjectDepartments, type MayDecide } from './team';
+import { decisionRefused } from './review';
 import { answerOwedLine, owedRefOf } from './owed-line';
 import { addRequest } from './project-requests';
 import { DEPARTMENT_KEYS, STAGES, stageAndStep, stageEntryStep, type DepartmentKey } from './departments';
@@ -725,7 +726,16 @@ export function commitChatProposal(
     const record = addScopeToAssessment(project, String(payload.assessmentId), payload.scopeKey as ScopeKey, actor);
     recordId = record.id;
   } else if (item.kind === 'file_evidence') {
-    const existingId = typeof payload.evidenceId === 'string' ? payload.evidenceId : undefined;
+    // A paper sent from Field Companion waits in the department it was sent to, and is filed by a lead or signer there, wherever it is accepted.
+    const sentTo = typeof payload.department === 'string' && (DEPARTMENT_KEYS as readonly string[]).includes(payload.department) ? (payload.department as DepartmentKey) : undefined;
+    if (sentTo && opts.mayDecide && !opts.mayDecide(sentTo)) throw decisionRefused('Filing a paper sent on WhatsApp', sentTo, opts.mayDecide);
+    let existingId = typeof payload.evidenceId === 'string' ? payload.evidenceId : undefined;
+    // A paper sent for a document the checks expect fills its row. Where another paper filled that row since, this one is
+    // filed as a row of its own rather than put beside it unasked.
+    if (existingId && owedRefOf(payload.owed)?.line === 'c') {
+      const expected = project.evidence.find((e) => e.id === existingId);
+      if (expected && expected.attachments.some((a) => a.storageKey !== payload.storageKey)) existingId = undefined;
+    }
     let evidence = existingId ? project.evidence.find((e) => e.id === existingId) : undefined;
     if (!evidence) {
       evidence = addEvidence(
@@ -1599,11 +1609,13 @@ function changeOwner(project: DdProject, change: RecordChange, actor: string): s
   const rows: Array<{ id: string; owner?: string }> = change.register === 'finding' ? project.findings : change.register === 'action' ? project.actions : project.risks;
   const row = rows.find((held) => held.id === change.recordId);
   if (!row) throw new Error(`That ${change.register} is no longer on the register.`);
+  const owner = (change.owner ?? '').trim();
+  if (!owner) throw new Error('That change names nobody to give it to.');
+  // Held by that person already, the same change made twice: nothing to do, and nothing to refuse.
+  if (sameOwner(row.owner, owner)) return row.id;
   if (change.ownerWas !== undefined && !sameOwner(row.owner, change.ownerWas)) {
     throw new Error(`Somebody else was given this ${change.register} since. Set this aside, and assign it again if it is still wanted.`);
   }
-  const owner = (change.owner ?? '').trim();
-  if (!owner) throw new Error('That change names nobody to give it to.');
   return assignOwner(project, row.id, owner, actor).id;
 }
 

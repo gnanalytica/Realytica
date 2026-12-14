@@ -18,8 +18,8 @@ import {
   milestoneWatch,
   myWorkOn,
   openAlerts,
+  owedPaperLines,
   owedPaperMatches,
-  papersOwed,
   progressSummary,
   projectDepartments,
   scheduleWatch,
@@ -199,8 +199,9 @@ type OwedRow = { title: string; source: string; pane: string; extra?: { item?: s
  */
 function lineFinder(view: DdProject, now: Date, outside: boolean): (row: OwedRow) => PaperLine | undefined {
   // Read as a grant holder is shown the list: that a reply waits is the firm's own, so their standing never says it.
-  const owed = papersOwed(view, { now: now.toISOString(), ...(outside ? { outside: true } : {}) });
-  const lines = [...owed.parties.flatMap((party) => party.lines), ...owed.expected].filter((line) => !line.key.startsWith('f:'));
+  // Only the lines a paper can be sent for, by the rule `document` reads a key by (`openOwedLine`): never a field, never a
+  // document the checks expect with no row to fill, never a key longer than Field Companion keeps.
+  const lines: PaperLine[] = owedPaperLines(view, { now: now.toISOString(), ...(outside ? { outside: true } : {}) }).filter((line) => line.open);
   const byKey = new Map(lines.map((line) => [line.key, line] as const));
   const byEvidence = new Map<string, PaperLine>();
   for (const line of lines) if (line.from === 'checks' && line.requirement?.evidenceId && !byEvidence.has(line.requirement.evidenceId)) byEvidence.set(line.requirement.evidenceId, line);
