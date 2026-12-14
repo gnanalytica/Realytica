@@ -27,7 +27,8 @@ export function syncSnapshot(tenantId: string, now = new Date()): FcSyncSnapshot
   const projects = firmProjects(tenantId)
     .map((project) => ({
       id: project.id,
-      name: project.name,
+      // Field Companion needs a name: a project without one goes by its reference.
+      name: project.name?.trim() || project.reference || project.id,
       reference: project.reference,
       stage: project.currentStage,
       address: project.siteAddress?.trim() || project.location,
@@ -77,7 +78,7 @@ export async function pushSync(tenantId: string, opts: { force?: boolean; now?: 
   let status = 0;
   let error: string | undefined;
   try {
-    const answer = await postFc('/webhooks/realytica/sync', { syncId: randomUUID(), ...snapshot }, { link: { linkId: link.linkId, secret: open(link.secret) }, timeoutMs: FC_TIMEOUT_MS.sync, now });
+    const answer = await postFc('/webhooks/realytica/sync', { syncId: randomUUID(), ...snapshot }, { link: { linkId: link.linkId, secret: open(link.secret) }, timeoutMs: FC_TIMEOUT_MS.sync });
     status = answer.status;
     if (status < 200 || status >= 300) error = `Field Companion answered ${status}.`;
   } catch (err) {

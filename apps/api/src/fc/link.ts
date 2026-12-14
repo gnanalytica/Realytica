@@ -98,7 +98,7 @@ export async function linkFirm(tenantId: string, rawCode: string, by: string, no
 
   let answer;
   try {
-    answer = await postFc('/webhooks/realytica/link', { code, firmId: tenantId, firmName: firm.name }, { timeoutMs: FC_TIMEOUT_MS.link, now });
+    answer = await postFc('/webhooks/realytica/link', { code, firmId: tenantId, firmName: firm.name }, { timeoutMs: FC_TIMEOUT_MS.link });
   } catch (err) {
     if (err instanceof FcNotSet) throw new LinkRefused(err.message, 400);
     throw new LinkRefused('Field Companion did not answer. Try again with the same code.', 502);
@@ -142,7 +142,7 @@ export async function unlinkFirm(tenantId: string, by: string, now = new Date())
   if (!live) return { ended: false, told: false };
   let told = false;
   try {
-    const answer = await postFc('/webhooks/realytica/unlink', {}, { link: { linkId: live.linkId, secret: open(live.secret) }, timeoutMs: FC_TIMEOUT_MS.unlink, now });
+    const answer = await postFc('/webhooks/realytica/unlink', {}, { link: { linkId: live.linkId, secret: open(live.secret) }, timeoutMs: FC_TIMEOUT_MS.unlink });
     // 401 is Field Companion holding no such link any more: told, in effect.
     told = (answer.status >= 200 && answer.status < 300) || answer.status === 401;
   } catch {

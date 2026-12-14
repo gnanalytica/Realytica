@@ -155,6 +155,11 @@ export function costAnswer(view: DdProject) {
   };
 }
 
+/** The `cost` route's answer where no Cost Report was issued: the same shape, every figure null, so it reads as "none issued", not as no answer. */
+export function noCostReport(view: DdProject) {
+  return { asAt: null, currency: view.currency ?? null, budget: null, forecast: null, variance: null, report: null, packages: [] };
+}
+
 /* ---- papers owed ---- */
 
 export function papersOwedAnswer(view: DdProject, now: Date) {

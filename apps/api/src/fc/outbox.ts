@@ -32,6 +32,7 @@ import { firmPeople, type FcPerson } from './people';
 import { appUrl, clip, projectUrl } from './shape';
 import { endLink } from './sync';
 import { open } from '../flows/secret-box';
+import { finishAfterReply } from '../runs/background';
 import { store } from '../store';
 
 export const FC_EVENT_TRIES = 5;
@@ -85,7 +86,13 @@ function eventBody(eventId: string, projectId: string, ref: string, notice: FcNo
   });
 }
 
-/** Queue notices for people of one firm, once each, and try them at once. Never throws. */
+/**
+ * Queue notices for people of one firm, once each, and try them at once with
+ * nothing waiting on it: the send goes on past the reply (or the run), so
+ * mail and push, and the run's other jobs, are never held up by a slow Field
+ * Companion. What does not go is tried again by the often and daily runs.
+ * Never throws.
+ */
 export async function queueNotices(tenantId: string, notices: ReadonlyArray<{ key: string; projectId: string; email: string; notice: FcNotice }>, now = new Date()): Promise<number> {
   try {
     // A deployment with no Field Companion reads no link store on every notice.
@@ -106,7 +113,7 @@ export async function queueNotices(tenantId: string, notices: ReadonlyArray<{ ke
       prune(doc.events, now);
       return adding.map((event) => event.eventId);
     });
-    if (added.length) await deliverOutbox({ now, only: new Set(added) });
+    if (added.length) finishAfterReply(deliverOutbox({ only: new Set(added) }).catch((err: Error) => console.warn(`[fc] could not send notices for ${tenantId}: ${err.message}`)));
     return added.length;
   } catch (err) {
     console.warn(`[fc] could not queue notices for ${tenantId}: ${(err as Error).message}`);
@@ -176,7 +183,7 @@ export async function deliverOutbox(opts: { now?: Date; only?: ReadonlySet<strin
       let status = 0;
       let error: string | undefined;
       try {
-        status = (await postFc('/webhooks/realytica/event', JSON.parse(event.body), { link: { linkId: link.linkId, secret: open(link.secret) }, timeoutMs: FC_TIMEOUT_MS.event, now })).status;
+        status = (await postFc('/webhooks/realytica/event', JSON.parse(event.body), { link: { linkId: link.linkId, secret: open(link.secret) }, timeoutMs: FC_TIMEOUT_MS.event })).status;
       } catch (err) {
         error = (err as Error).name === 'TimeoutError' ? 'Field Companion did not answer in time.' : (err as Error).message;
       }

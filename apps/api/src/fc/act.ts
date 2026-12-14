@@ -260,6 +260,11 @@ export function actRegister(
       : input.kind === 'risk'
         ? createChatProposal('add_risk', `Log risk: ${title}`, rationale, 'Creates an open risk on the register when a person accepts this.', { title, category: 'operational', cause: detail, impactType: 'operational', probability: 'possible', impactScore: 3, materiality: severity, ...(input.owner ? { owner: input.owner } : {}) } satisfies CreateRiskInput, author, { said })
         : createChatProposal('add_action', `Add action: ${title}`, rationale, 'Creates an open action on the register when a person accepts this.', { title, kind: 'clarification', owner: input.owner ?? seat.person.email, priority: severity, description: detail, ...(input.due ? { dueDate: input.due } : {}) } satisfies CreateActionInput, author, { said });
+  // Named by the request, so the same request done twice (its answer lost after the write) finds its row already there.
+  card.id = `prp_fc_${keyHash(seat)}`;
+  if ((seat.project.chatProposals ?? []).some((held) => held.id === card.id)) {
+    return { answer: { suggestionId: card.id, url: projectUrl(seat.project.id, REGISTER_PANE[input.kind]) }, suggested: [] };
+  }
   seat.project.chatProposals = [...(seat.project.chatProposals ?? []), card];
   noteProjectEdit(seat.project, `Suggested on WhatsApp: ${card.title}.`, { actor: seat.person.email });
   const suggested = waitingSuggestions(seat.project).filter((item) => item.id === card.id);

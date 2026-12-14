@@ -17,6 +17,7 @@
  * `404 {"error":"not_found"}`.
  */
 
+import { randomUUID } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { decidesIn, type Principal } from '@realytica/shared';
@@ -27,7 +28,7 @@ import { rateLimit } from '../http/hardening';
 import { ActRefused, actDecide, actPhoto, actRegister, actSay, actSiteLog, type ActSeat, type FcPhoto } from '../fc/act';
 import { FcStoreUnreadable, changeFc, readFc, type FcAct, type FcLink } from '../fc/documents';
 import { fcPrincipal, firmProjects, freshFirm, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
-import { askAnswer, costAnswer, departmentsOf, meAnswer, milestonesAnswer, papersOwedAnswer, personName, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
+import { askAnswer, costAnswer, departmentsOf, meAnswer, noCostReport, milestonesAnswer, papersOwedAnswer, personName, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
 import { FC_HEADER, verifyFc } from '../fc/sign';
 import { endLink, pushSync } from '../fc/sync';
 import { queueFiledWaiting } from '../fc/waiting';
@@ -149,13 +150,13 @@ function asPerson<S extends z.ZodTypeAny>(schema: S, handler: (req: Request, res
   };
 }
 
-/** The person on one project: the real record, read afresh, and their own copy of it. Undefined (and 404 sent) where they may not open it. */
-async function seatOn(res: Response, called: Called, projectId: string, fresh = false): Promise<(FcSeat & { complete: boolean; grant?: ActSeat['grant'] }) | undefined> {
+/** The person on one project: the real record, read afresh, and their own copy of it. Undefined (and 404 sent, where a reply is given) where they may not open it. */
+async function seatOn(res: Response | null, called: Called, projectId: string, fresh = false): Promise<(FcSeat & { complete: boolean; grant?: ActSeat['grant'] }) | undefined> {
   await store.syncProject(projectId, fresh ? { force: true } : {}).catch(() => undefined);
   const project = (store.data.projects ?? []).find((held) => held.id === projectId);
   const seat = project ? seatOf(called.person, project, called.now) : undefined;
   if (!project || !seat) {
-    notFound(res);
+    if (res) notFound(res);
     return undefined;
   }
   return { person: called.person, project, view: seat.view, complete: seat.complete, ...(seat.grant ? { grant: seat.grant } : {}), mayDecide: decidesIn(project, { email: called.person.email, workspaceRole: called.person.firmRole }) };
@@ -234,7 +235,7 @@ function read<S extends z.ZodTypeAny>(schema: S, answer: (seat: FcSeat, body: z.
 
 fcRouter.post('/status', read(onProject, (seat, _body, now) => statusAnswer(seat, now)));
 fcRouter.post('/milestones', read(onProject.extend({ filter: z.enum(['late', 'due', 'all']).default('all') }), (seat, body, now) => milestonesAnswer(seat.view, body.filter, now)));
-fcRouter.post('/cost', read(onProject, (seat) => costAnswer(seat.view)));
+fcRouter.post('/cost', read(onProject, (seat) => costAnswer(seat.view) ?? noCostReport(seat.view)));
 fcRouter.post('/papers_owed', read(onProject, (seat, _body, now) => papersOwedAnswer(seat.view, now)));
 fcRouter.post(
   '/registers',
@@ -302,23 +303,68 @@ const actSchema = z.discriminatedUnion('op', [
 /** A request being worked on this instance: a second with the same id waits for the first's answer. */
 const working = new Map<string, Promise<void>>();
 
+/**
+ * How long a request is held as being worked on, in storage, before another
+ * instance may take it over: well past Field Companion's 20 s for an act and
+ * the platform's limit on a call, so a held one is only ever a call that died.
+ */
+const ACT_CLAIM_MS = 5 * 60_000;
+
+type Claimed = { held: FcAct } | { busy: true } | { claim: string; photos: FcPhoto[] };
+
+/**
+ * Take the request in storage before anything is written, so the same
+ * request sent again to another instance while this one works is answered
+ * "still working" and does nothing. A request answered before is its answer.
+ */
+async function claimAct(key: string, owner: string, now: Date): Promise<Claimed> {
+  const claim = randomUUID();
+  return changeFc('fc-acts', (doc): Claimed => {
+    doc.acts = doc.acts.filter((act) => now.getTime() - Date.parse(act.at) < (act.pending ? ACT_CLAIM_MS : ACT_KEPT_MS));
+    const held = doc.acts.find((act) => act.key === key);
+    if (held && !held.pending) return { held };
+    if (held) return { busy: true };
+    doc.acts.push({ key, at: now.toISOString(), status: 202, answer: { status: 'working' }, pending: true, claim });
+    return { claim, photos: doc.acts.filter((act) => act.photo && act.key.startsWith(owner)).map((act) => act.photo!) };
+  });
+}
+
+/** Give the request back, where it ends with nothing kept: the same request may be sent again and done then. */
+async function releaseAct(key: string, claim: string): Promise<void> {
+  await changeFc('fc-acts', (doc) => {
+    doc.acts = doc.acts.filter((act) => !(act.key === key && act.pending && act.claim === claim));
+  }).catch((err: Error) => console.warn(`[fc] could not give back request ${key}: ${err.message}`));
+}
+
 fcRouter.post(
   '/act',
   asPerson(actSchema, async (_req, res, called, body) => {
-    const key = `${called.person.tenantId}/${called.person.ref}/${body.requestId}`;
+    const owner = `${called.person.tenantId}/${called.person.ref}/`;
+    const key = `${owner}${body.requestId}`;
     await working.get(key);
     let done!: () => void;
     working.set(key, new Promise<void>((resolve) => (done = resolve)));
+    let claim: string | undefined;
     try {
-      const acts = (await readFc('fc-acts')).acts;
-      const held = acts.find((act) => act.key === key && called.now.getTime() - Date.parse(act.at) < ACT_KEPT_MS);
-      if (held) {
-        res.status(held.status).json(held.answer);
+      const claimed = await claimAct(key, owner, called.now);
+      if ('held' in claimed) {
+        res.status(claimed.held.status).json(claimed.held.answer);
         return;
       }
-      const photos = acts.filter((act) => act.photo && act.key.startsWith(`${called.person.tenantId}/${called.person.ref}/`)).map((act) => act.photo!) as FcPhoto[];
-      const seat = await seatOn(res, called, body.projectId, true);
-      if (!seat) return;
+      // Being done on another instance now: Field Companion offers the person the same request again, and it is answered then.
+      if ('busy' in claimed) {
+        res.status(202).json({ status: 'working' });
+        return;
+      }
+      claim = claimed.claim;
+      /** An answer kept nowhere: the request is given back first, so the same request sent again at once is done then. */
+      const unkept = async (status: number, answer: unknown): Promise<void> => {
+        if (claim) await releaseAct(key, claim);
+        claim = undefined;
+        res.status(status).json(answer);
+      };
+      const seat = await seatOn(null, called, body.projectId, true);
+      if (!seat) return unkept(404, { error: 'not_found' });
       const actSeat: ActSeat = { ...seat, requestId: body.requestId, now: called.now };
       let status = 200;
       let answer: unknown;
@@ -329,31 +375,31 @@ fcRouter.post(
           const made = await actPhoto(actSeat, body);
           answer = made.answer;
           photo = made.photo;
-          status = 201;
         } else {
-          if (body.op === 'site_log') ({ answer, suggested: filed } = actSiteLog(actSeat, body, photos));
+          if (body.op === 'site_log') ({ answer, suggested: filed } = actSiteLog(actSeat, body, claimed.photos));
           else if (body.op === 'say') ({ answer, suggested: filed } = actSay(actSeat, body.text));
           else if (body.op === 'decide') answer = actDecide(actSeat, body.decisions);
-          else ({ answer, suggested: filed } = actRegister(actSeat, body, photos));
+          else ({ answer, suggested: filed } = actRegister(actSeat, body, claimed.photos));
           seat.project.updatedAt = new Date().toISOString();
           await store.save();
-          if (body.op !== 'decide') status = 201;
+          // Written: from here the request is not given back, so a retry while its answer is not kept does not do it twice.
+          claim = undefined;
         }
       } catch (err) {
         if (err instanceof StoreConflict) {
           // Somebody changed the project at the same moment: nothing is kept, and the same request may be sent again.
           await store.pullFresh(body.projectId).catch(() => undefined);
-          res.status(409).json({ error: 'conflict', detail: err.message });
-          return;
+          return unkept(409, { error: 'conflict', detail: err.message });
         }
         if (!(err instanceof ActRefused)) throw err;
         status = err.status;
         answer = { error: err.code, detail: err.message };
       }
       await changeFc('fc-acts', (doc) => {
-        doc.acts = doc.acts.filter((act) => called.now.getTime() - Date.parse(act.at) < ACT_KEPT_MS && act.key !== key);
+        doc.acts = doc.acts.filter((act) => act.key !== key);
         doc.acts.push({ key, at: called.now.toISOString(), status, answer, ...(photo ? { photo } : {}) } satisfies FcAct);
       });
+      claim = undefined;
       res.status(status).json(answer);
       if (filed.length) finishAfterReply(queueFiledWaiting(seat.project, called.person.tenantId, filed, called.person.email, body.requestId, called.now));
     } catch (err) {
@@ -363,6 +409,7 @@ fcRouter.post(
       }
       throw err;
     } finally {
+      if (claim) await releaseAct(key, claim);
       working.delete(key);
       done();
     }

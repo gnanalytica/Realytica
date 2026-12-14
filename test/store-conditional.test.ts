@@ -232,3 +232,105 @@ describe('a refused save in a route', () => {
     }
   });
 });
+
+describe('a change made on this instance while its write was out', () => {
+  /** Run a save whose first conditional project write first lets `meanwhile` happen, as a request on the same instance would. */
+  async function withChangeWhileOut(meanwhile: () => void, save: () => Promise<void>): Promise<void> {
+    const real = storageAdapter.putDocumentIf;
+    let once = false;
+    storageAdapter.putDocumentIf = async (...args) => {
+      if (!once && args[1] === 'project.json') {
+        once = true;
+        meanwhile();
+      }
+      return real(...args);
+    };
+    try {
+      await save();
+    } finally {
+      storageAdapter.putDocumentIf = real;
+    }
+  }
+
+  it('is put on the stored copy with the rest when the write meets another instance’s, and written', async () => {
+    const [a, b] = await twoInstances([seedDemoProject()]);
+    const onA = a.data.projects![0]!;
+    const onB = b.data.projects![0]!;
+    onA.name = 'Renamed on A';
+    touch(onA);
+    await a.save();
+
+    let second: Promise<void> | undefined;
+    onB.description = 'Described on B';
+    touch(onB);
+    await withChangeWhileOut(
+      () => {
+        // Another request on B, while B's first write is out: its own change, and its own save.
+        onB.location = 'Located while the write was out';
+        touch(onB);
+        second = b.save();
+      },
+      () => b.save(),
+    );
+    await second;
+
+    const fresh = new Store();
+    await fresh.init();
+    const stored = fresh.data.projects![0]!;
+    assert.equal(stored.name, 'Renamed on A');
+    assert.equal(stored.description, 'Described on B');
+    assert.equal(stored.location, 'Located while the write was out', 'the change made while the write was out is not written over');
+  });
+
+  it('is refused, not said to be saved, when the held copy is put back to the stored one', async () => {
+    const [a, b] = await twoInstances([seedDemoProject()]);
+    const onA = a.data.projects![0]!;
+    const onB = b.data.projects![0]!;
+    onA.name = 'A’s name';
+    touch(onA);
+    await a.save();
+
+    let second: Promise<void> | undefined;
+    onB.name = 'B’s name';
+    touch(onB);
+    await assert.rejects(
+      withChangeWhileOut(
+        () => {
+          onB.location = 'Lost with B’s copy';
+          touch(onB);
+          second = b.save();
+        },
+        () => b.save(),
+      ),
+      (err: unknown) => err instanceof StoreConflict,
+    );
+    await assert.rejects(second!, (err: unknown) => err instanceof StoreConflict, 'its change went with the copy, so it is told so');
+  });
+});
+
+describe('two instances changing the same workspace field', () => {
+  it('keep a member one invited when the other sets a phone on its own', async () => {
+    const seed = new Store();
+    await seed.init();
+    seed.data.memberships = [{ id: 'mem_one', tenantId: 'tnt_ws', email: 'one@example.com', role: 'staff', createdAt: '2026-12-14T09:00:00.000Z' }];
+    await seed.save();
+    const a = new Store();
+    const b = new Store();
+    await a.init();
+    await b.init();
+
+    a.data.memberships!.push({ id: 'mem_two', tenantId: 'tnt_ws', email: 'two@example.com', role: 'staff', createdAt: '2026-12-14T09:01:00.000Z' });
+    await a.save();
+
+    // B has not read A's write.
+    b.data.memberships!.find((m) => m.id === 'mem_one')!.phone = '+919800000001';
+    await b.save();
+
+    const fresh = new Store();
+    await fresh.init();
+    const rows = fresh.data.memberships!.filter((m) => m.tenantId === 'tnt_ws');
+    assert.deepEqual(rows.map((m) => m.id).sort(), ['mem_one', 'mem_two'], 'A’s member is kept');
+    assert.equal(rows.find((m) => m.id === 'mem_one')!.phone, '+919800000001', 'B’s phone is kept');
+    assert.ok(b.data.memberships!.some((m) => m.id === 'mem_two'), 'B now holds A’s member too');
+  });
+});

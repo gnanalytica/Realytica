@@ -10,13 +10,20 @@
  * - `fc-outbox.json`: the notices waiting to be posted to Field Companion,
  *   and those just sent, by their event id.
  * - `fc-acts.json`: the answer to every `act`, by its request id, for seven
- *   days, so a request sent twice is answered twice and done once.
+ *   days, so a request sent twice is answered twice and done once; and,
+ *   while one is being worked on, a claim on it, so another instance given
+ *   the same request does not do it too.
  *
- * Every change reads the document as storage has it now and writes it
- * straight back, one change at a time a document on an instance.
+ * Every change reads the document as storage has it now, makes the change,
+ * and writes it back only if storage still holds the copy it read
+ * (`putDocumentIf`). Another instance writing in between makes storage
+ * refuse it, and the change is made again on what that instance wrote, so
+ * neither loses the other's. One change at a time a document on an instance,
+ * so this instance does not refuse itself.
  */
 
 import { storageAdapter } from '../storage';
+import { StorageConflict } from '../storage/types';
 
 const HOLDER = '_integrations';
 
@@ -61,6 +68,9 @@ export interface FcAct {
   at: string;
   status: number;
   answer: unknown;
+  /** Being worked on, by the instance holding `claim`, since `at`: not an answer yet. */
+  pending?: true;
+  claim?: string;
   /** What a `photo` op stored, for an entry or a row of the same person's to take up later. */
   photo?: {
     ref: string;
@@ -102,6 +112,18 @@ export async function readFc<K extends keyof Documents>(name: K): Promise<Docume
   } catch (err) {
     throw new FcStoreUnreadable(`${name}.json could not be read: ${(err as Error).message}`);
   }
+  return parsed(name, bytes);
+}
+
+const queues = new Map<string, Promise<unknown>>();
+
+/** How many times a change is made again over another instance's write before it gives up. */
+const CHANGE_ATTEMPTS = 6;
+
+/** Another instance kept writing the same document: the change was not made, and may be tried again. */
+export class FcStoreBusy extends FcStoreUnreadable {}
+
+function parsed<K extends keyof Documents>(name: K, bytes: Buffer | null | undefined): Documents[K] {
   if (!bytes) return EMPTY[name]();
   try {
     return { ...EMPTY[name](), ...(JSON.parse(bytes.toString('utf-8')) as Documents[K]) };
@@ -110,15 +132,35 @@ export async function readFc<K extends keyof Documents>(name: K): Promise<Docume
   }
 }
 
-const queues = new Map<string, Promise<unknown>>();
-
-/** Read a document fresh, change it, and write it back. Answers with whatever the change returns. */
+/**
+ * Read a document fresh, change it, and write it back over the copy read and
+ * no other. Answers with whatever the change returns. The change may be made
+ * more than once, each time on a fresh read, so it must work out what it does
+ * from the document it is given. A change that leaves the document as it was
+ * writes nothing.
+ */
 export async function changeFc<K extends keyof Documents, T>(name: K, change: (held: Documents[K]) => T): Promise<T> {
   const run = async (): Promise<T> => {
-    const held = await readFc(name);
-    const out = change(held);
-    await storageAdapter.putDocument(HOLDER, `${name}.json`, Buffer.from(JSON.stringify(held)), 'application/json');
-    return out;
+    for (let attempt = 0; attempt < CHANGE_ATTEMPTS; attempt += 1) {
+      let stored: { bytes: Buffer; version: string } | null;
+      try {
+        stored = await storageAdapter.getDocumentVersioned(HOLDER, `${name}.json`);
+      } catch (err) {
+        throw new FcStoreUnreadable(`${name}.json could not be read: ${(err as Error).message}`);
+      }
+      const held = parsed(name, stored?.bytes);
+      const before = JSON.stringify(held);
+      const out = change(held);
+      const after = JSON.stringify(held);
+      if (after === before) return out;
+      try {
+        await storageAdapter.putDocumentIf(HOLDER, `${name}.json`, Buffer.from(after), 'application/json', stored?.version ?? null);
+        return out;
+      } catch (err) {
+        if (!(err instanceof StorageConflict)) throw err;
+      }
+    }
+    throw new FcStoreBusy(`${name}.json was being written from elsewhere at the same moment.`);
   };
   const next = (queues.get(name) ?? Promise.resolve()).then(run, run);
   queues.set(name, next.catch(() => undefined));

@@ -92,6 +92,10 @@ operatorRouter.post('/firms', async (req, res) => {
     return;
   }
   const { name, ownerEmail } = parsed.data;
+  // The workspace and every project as storage holds them now, read before anything below is: a firm, a member or a
+  // project made on another instance a moment ago counts here too.
+  await store.syncIndex({ force: true });
+  await Promise.all((store.data.projects ?? []).map((project) => store.syncProject(project.id, { force: true })));
   const tenants = store.data.tenants ?? (store.data.tenants = []);
   const memberships = store.data.memberships ?? (store.data.memberships = []);
   if (tenants.some((t) => t.name.trim().toLowerCase() === name.toLowerCase())) {
@@ -114,10 +118,12 @@ operatorRouter.post('/firms', async (req, res) => {
 
   const at = new Date().toISOString();
   const tenant: Tenant = { id: `tnt_${randomUUID().replace(/-/g, '').slice(0, 20)}`, name, createdAt: at };
+  // Read again: the save above may have taken in what another instance wrote, as a new list.
+  const current = store.data.memberships ?? [];
   // The owner may already be in another firm: they are the same person, in one more firm, and switch between them.
-  const known = memberships.find((m) => sameEmail(m.email, ownerEmail));
+  const known = current.find((m) => sameEmail(m.email, ownerEmail));
   // Their phone too, so Field Companion knows them on this firm's link; the firm is new, so nobody here holds it.
-  const phone = memberships.find((m) => sameEmail(m.email, ownerEmail) && m.phone)?.phone;
+  const phone = current.find((m) => sameEmail(m.email, ownerEmail) && m.phone)?.phone;
   const owner: Membership = {
     id: membershipIdFor(tenant.id, ownerEmail),
     tenantId: tenant.id,
@@ -128,8 +134,8 @@ operatorRouter.post('/firms', async (req, res) => {
     invitedBy: me.email,
     createdAt: at,
   };
-  tenants.push(tenant);
-  memberships.push(owner);
+  (store.data.tenants ??= []).push(tenant);
+  (store.data.memberships ??= []).push(owner);
   await store.save();
   res.status(201).json({ firm: firmRow(tenant), owner: { email: owner.email, role: owner.role, signedIn: false, inOtherFirms: Boolean(known) } });
 });

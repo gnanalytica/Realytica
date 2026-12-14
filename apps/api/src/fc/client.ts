@@ -71,8 +71,12 @@ async function readCapped(res: Response): Promise<Buffer | undefined> {
  * given; unsigned (only the link call itself) where it is not. Throws where
  * the address is not set or not allowed, or nothing answered in time; any
  * answer, a refusal or a redirect included, is returned as it came.
+ *
+ * Signed at the moment it is sent, by the clock, never by a time a caller
+ * carries for its own bookkeeping: a run that began minutes ago would send a
+ * time Field Companion refuses (±300 s), and its 401 would end the link.
  */
-export async function postFc(path: string, payload: unknown, opts: { link?: { linkId: string; secret: string }; timeoutMs: number; now?: Date }): Promise<FcAnswer> {
+export async function postFc(path: string, payload: unknown, opts: { link?: { linkId: string; secret: string }; timeoutMs: number }): Promise<FcAnswer> {
   const base = fcBase();
   if (!base) throw new FcNotSet(`${FC_URL_ENV} is not set.`);
   const refused = fcBaseRefused(base);
@@ -84,7 +88,7 @@ export async function postFc(path: string, payload: unknown, opts: { link?: { li
     headers: {
       'content-type': 'application/json',
       'user-agent': 'Realytica-FieldCompanion/1',
-      ...(opts.link ? fcHeaders(opts.link.linkId, opts.link.secret, raw, opts.now) : {}),
+      ...(opts.link ? fcHeaders(opts.link.linkId, opts.link.secret, raw, new Date()) : {}),
     },
     body: raw,
     signal: AbortSignal.timeout(opts.timeoutMs),

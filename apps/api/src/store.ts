@@ -486,6 +486,14 @@ export class Store {
   private outCopy = new Map<string, string>();
 
   /**
+   * projectId -> how many times the held copy was put back to the stored one
+   * over a change that could not be written (`takeStored`). A save that
+   * began before such a time, and finds its project already "written", was
+   * not: what it was to write went with the held copy, and it says so.
+   */
+  private replaced = new Map<string, number>();
+
+  /**
    * projectId -> the storage version of the document the held copy came
    * from, or null when this instance knows there is no document yet. A write
    * of the project is made only if storage still holds that version; see
@@ -557,11 +565,12 @@ export class Store {
    * its own boot. Without this, a project refreshed through one instance was
    * missing from the next list another served, and a member added through
    * one was refused by the other. Called before every request; throttled,
-   * and concurrent callers share one read.
+   * and concurrent callers share one read. `force` reads now, for a change
+   * that must see every project there is.
    */
-  async syncIndex(): Promise<void> {
+  async syncIndex(opts: { force?: boolean } = {}): Promise<void> {
     const now = Date.now();
-    if (this.indexSync && now - this.indexSync.at < INDEX_SYNC_INTERVAL_MS) return this.indexSync.promise;
+    if (!opts.force && this.indexSync && now - this.indexSync.at < INDEX_SYNC_INTERVAL_MS) return this.indexSync.promise;
     const promise = this.pullIndex()
       .catch((err: unknown) => {
         console.warn(`[store] could not sync the workspace: ${(err as Error).message}`);
@@ -980,6 +989,8 @@ export class Store {
      * again, or, where both changed the same thing, refuses with a 409.
      */
     const changed = projects.filter(project => this.persistedAt.get(project.id) !== project.updatedAt);
+    // How many times each was put back to the stored copy, as this save began; see `replaced`.
+    const generation = new Map(changed.map(project => [project.id, this.replaced.get(project.id) ?? 0] as const));
     // What a change means for people — alerts raised or cleared, certified
     // reports to revisit — is worked out before the write, so it is saved
     // with the change that caused it.
@@ -1034,7 +1045,7 @@ export class Store {
       const prior = this.writing.get(project.id);
       const put = (async () => {
         await prior;
-        return this.writeShard(project, refresh);
+        return this.writeShard(project, refresh, generation.get(project.id) ?? 0);
       })();
       // Said to be on its way until storage answers, with any other write of the same document still out; see `written`.
       const out: Promise<void> = put.then(
@@ -1147,11 +1158,15 @@ export class Store {
    * one, there is nothing to merge against, and this write wins as every
    * write did before.
    */
-  private async writeShard(project: DdProject, refresh: (project: DdProject) => void): Promise<{ revision: number; updatedAt: string } | undefined> {
+  private async writeShard(project: DdProject, refresh: (project: DdProject) => void, generation: number): Promise<{ revision: number; updatedAt: string } | undefined> {
     const id = project.id;
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
       if (!(this.data.projects ?? []).includes(project)) return undefined;
-      if (this.persistedAt.get(id) === project.updatedAt) return undefined;
+      if (this.persistedAt.get(id) === project.updatedAt) {
+        // Put back to the stored copy since this save began: the change it was to write is gone, not written.
+        if ((this.replaced.get(id) ?? 0) !== generation) throw new StoreConflict();
+        return undefined;
+      }
       const expect = this.shardVersion.get(id) ?? null;
       // See `revisions`. Raised before the write is awaited, so a save that
       // overlaps this one takes a higher number still.
@@ -1187,9 +1202,11 @@ export class Store {
         this.shardVersion.set(id, stored.version);
         continue;
       }
+      // The held copy as it is now, not as it was sent: a request on this instance may have changed it while the write
+      // was out, and that change is put on the stored copy too rather than written over.
       const merged = mergeThreeWay(
         JSON.parse(base) as Record<string, unknown>,
-        JSON.parse(body) as Record<string, unknown>,
+        JSON.parse(JSON.stringify(project)) as Record<string, unknown>,
         stored.project as unknown as Record<string, unknown>,
         DERIVED_FIELDS,
       );
@@ -1212,6 +1229,7 @@ export class Store {
 
   /** The stored copy, taken as the held one in place of a change that could not be written. */
   private takeStored(held: DdProject, stored: Shard): void {
+    this.replaced.set(held.id, (this.replaced.get(held.id) ?? 0) + 1);
     this.replaceInPlace(held, stored.project);
     this.persistedAt.set(held.id, held.updatedAt);
     this.adopt(stored);
@@ -1237,7 +1255,13 @@ export class Store {
    * read and merged over. Another instance writing between the read and the
    * write makes storage refuse it, and the read and merge are done again,
    * so a member or a project another instance added in that moment is kept.
-   * Two instances changing the SAME field still resolve last-writer-wins.
+   *
+   * A field both this instance and another changed since this one last read
+   * it (members, grants, firms) is merged entry by entry, by id, against
+   * what this instance last read (`mergeThreeWay`): a member another
+   * instance invited stays when this one sets a phone. Only where both
+   * changed the same entry, or a field that is not such a list, does it
+   * still resolve last-writer-wins.
    */
   private async writeCore(live: Set<string>): Promise<void> {
     const mine = coreSnapshot(this.data);
@@ -1256,7 +1280,8 @@ export class Store {
       ids = new Set([...(Array.isArray(raw.projectIds) ? raw.projectIds : []), ...created]);
       for (const id of removed) ids.delete(id);
       merged = { ...raw };
-      for (const key of changed) merged[key] = data[key];
+      const theirs = normalizeStoreData(JSON.parse(JSON.stringify(raw)) as StoreData) as Record<string, unknown>;
+      for (const key of changed) merged[key] = this.mergeCoreField(key, data[key], key in theirs ? theirs[key] : raw[key]);
       try {
         await storageAdapter.writeStoreIf({ ...(merged as StoreData), projects: [], projectIds: [...ids] }, stored?.version ?? null);
         break;
@@ -1266,15 +1291,42 @@ export class Store {
       }
     }
 
-    // What another instance wrote to a field this one left alone is now this one's too.
+    // What another instance wrote is now this one's too: a field this one left alone, and what was merged into one it
+    // changed. A field changed here again while the write was out is left as it is: that change is the next save's,
+    // which finds it apart from what was written.
     const adopted = normalizeStoreData(merged as StoreData) as Record<string, unknown>;
+    const baseline = new Map<string, string>();
     for (const key of mine.keys()) {
-      if (changed.includes(key)) continue;
-      data[key] = key in adopted ? adopted[key] : merged[key];
+      const value = key in adopted ? adopted[key] : merged[key];
+      const written = JSON.stringify(value ?? null);
+      baseline.set(key, written);
+      const held = JSON.stringify(data[key] ?? null);
+      if (held !== mine.get(key) || held === written) continue;
+      const list = data[key];
+      // A list is changed in place, so a request holding it holds the live one.
+      if (Array.isArray(list) && Array.isArray(value)) list.splice(0, list.length, ...(value as unknown[]));
+      else data[key] = value;
     }
-    this.coreBaseline = coreSnapshot(this.data);
+    for (const [key, json] of coreSnapshot(this.data)) if (!baseline.has(key)) baseline.set(key, json);
+    this.coreBaseline = baseline;
     // Of what the index now names, only what this instance holds: see `indexed`.
     this.indexed = new Set([...ids].filter((id) => live.has(id)));
+  }
+
+  /**
+   * A workspace field this instance changed, put on what storage holds now:
+   * its change since it last read the field, merged with another
+   * instance's, entry by entry where it is a list of entries with ids.
+   * Where the two cannot be merged, this instance's stands, as every write
+   * of the field did before.
+   */
+  private mergeCoreField(key: string, mine: unknown, theirs: unknown): unknown {
+    const base = this.coreBaseline.get(key);
+    if (base === undefined || JSON.stringify(theirs ?? null) === base) return mine;
+    const merged = mergeThreeWay({ [key]: JSON.parse(base) as unknown }, { [key]: mine }, { [key]: theirs });
+    if (merged.ok) return merged.value[key];
+    console.warn(`[store] the workspace's ${key} was changed here and by another instance at once; this instance's change stands`);
+    return mine;
   }
 
   /**
