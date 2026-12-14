@@ -30,7 +30,7 @@ import {
 } from '@realytica/shared';
 import { alertNamed, alertRecipients } from '../notify';
 import { mayWriteOn, seatOf, type FcPerson } from './people';
-import { capped, clip, projectUrl } from './shape';
+import { FC_PROJECTS_MOST, capped, clip, projectUrl } from './shape';
 import { suggestionsFor, waitingSuggestions } from './suggestions';
 
 /** A person on one project, as every read is asked: the real record, their copy of it, and where they decide. */
@@ -63,9 +63,23 @@ export function personName(person: FcPerson): string {
 /* ---- me ---- */
 
 export function meAnswer(person: FcPerson, projects: Array<{ project: DdProject }>) {
+  const shown = capped(projects, FC_PROJECTS_MOST);
   return {
     person: { ref: person.ref, name: personName(person), firmRole: person.firmRole, professionalRole: person.professionalRole },
-    projects: projects.map(({ project }) => ({ id: project.id, name: project.name, reference: project.reference, stage: project.currentStage, departments: departmentsOf(project, person) })),
+    projects: shown.items.map(({ project }) => ({ id: project.id, name: clip(project.name), reference: project.reference, stage: project.currentStage, departments: departmentsOf(project, person) })),
+    ...(shown.more ? { more: shown.more } : {}),
+  };
+}
+
+/** One person `identify` names: their projects as `me` lists them, at most 200 and the rest counted. */
+export function identifiedAnswer(person: FcPerson, projects: readonly DdProject[]) {
+  const shown = capped(projects, FC_PROJECTS_MOST);
+  return {
+    ref: person.ref,
+    name: personName(person),
+    firmRole: person.firmRole,
+    projects: shown.items.map((project) => ({ id: project.id, name: clip(project.name), departments: departmentsOf(project, person) })),
+    ...(shown.more ? { more: shown.more } : {}),
   };
 }
 

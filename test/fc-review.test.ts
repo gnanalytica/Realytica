@@ -535,3 +535,27 @@ describe('XR-3: a site log at Field Companion’s own limits', () => {
     assert.equal((await fc('act', { ref: asha, phone: ASHA, requestId: 'xr3-over', op: 'site_log', projectId: lake.id, date: '2026-12-14', text: 'x', weather: `${weather}!` })).status, 400);
   });
 });
+
+describe('XR-7: a firm with more than 200 projects', () => {
+  it('lists 200 of a person’s projects on me and identify, and counts the rest, as Field Companion reads them', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const many = Array.from({ length: 205 }, (_, n) => {
+      const made = createProject({ name: `Plot ${n + 1}`, type: 'residential', location: 'Ring Road', city: 'Kadamba' }, `RYT-XR7-${n}`);
+      made.tenantId = tenantId;
+      return made;
+    });
+    store.data.projects!.push(...many);
+    try {
+      const me = await fc('me', { ref: asha, phone: ASHA });
+      assert.equal(me.status, 200);
+      assert.equal(me.body.projects.length, 200);
+      assert.equal(me.body.more, 206 - 200);
+      const found = await fc('identify', { phone: ASHA });
+      assert.equal(found.body.people[0].projects.length, 200);
+      assert.equal(found.body.people[0].more, 6);
+    } finally {
+      const added = new Set(many.map((made) => made.id));
+      store.data.projects = store.data.projects!.filter((held) => !added.has(held.id));
+    }
+  });
+});

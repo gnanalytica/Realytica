@@ -28,7 +28,7 @@ import { rateLimit } from '../http/hardening';
 import { ActRefused, actDecide, actPhoto, actRegister, actSay, actSiteLog, type ActSeat, type FcPhoto } from '../fc/act';
 import { FcStoreUnreadable, changeFc, readFc, type FcAct, type FcLink } from '../fc/documents';
 import { decidesOn, fcPrincipal, firmProjects, freshFirm, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
-import { askAnswer, costAnswer, departmentsOf, meAnswer, noCostReport, milestonesAnswer, papersOwedAnswer, personName, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
+import { askAnswer, costAnswer, identifiedAnswer, meAnswer, noCostReport, milestonesAnswer, papersOwedAnswer, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
 import { FC_HEADER, verifyFc } from '../fc/sign';
 import { endLink, pushSync } from '../fc/sync';
 import { queueFiledWaiting } from '../fc/waiting';
@@ -176,14 +176,7 @@ fcRouter.post('/identify', async (req, res) => {
   await freshFirm(link.tenantId);
   const people = peopleByPhone(link.tenantId, parsed.data.phone).map((person) => {
     const ids = new Set(projectIdsOf(person));
-    return {
-      ref: person.ref,
-      name: personName(person),
-      firmRole: person.firmRole,
-      projects: firmProjects(link.tenantId)
-        .filter((project) => ids.has(project.id))
-        .map((project) => ({ id: project.id, name: project.name, departments: departmentsOf(project, person) })),
-    };
+    return identifiedAnswer(person, firmProjects(link.tenantId).filter((project) => ids.has(project.id)));
   });
   res.json({ people });
 });

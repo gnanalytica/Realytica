@@ -170,8 +170,8 @@ The test vector: secret `0123456789abcdef0123456789abcdef0123456789abcdef0123456
 
 | Route | Body beyond `{ ref, phone }` | Answers |
 |---|---|---|
-| `identify` | `{ phone }` alone | `{ people: [{ ref, name, firmRole, projects: [{ id, name, departments: [{ department, role }] }] }] }` |
-| `me` | | `{ person: { ref, name, firmRole, professionalRole }, projects: [{ id, name, reference, stage, departments }] }` |
+| `identify` | `{ phone }` alone | `{ people: [{ ref, name, firmRole, projects: [{ id, name, departments: [{ department, role }] }], more? }] }`: at most 200 projects a person, with `more: n` for the rest |
+| `me` | | `{ person: { ref, name, firmRole, professionalRole }, projects: [{ id, name, reference, stage, departments }], more? }`: at most 200 projects, with `more: n` for the rest. A department's `role` is `viewer` in every department for somebody the write gate refuses (a viewer of the firm, a read-only grant), whatever the team list says: offer them nothing to file |
 | `work` | `projectId?` | `{ items: [{ kind, projectId, title, due?, url }] }`: suggestions they may accept, papers owed and actions on them, alerts for them |
 | `status` | `projectId` | `{ project: { name, reference, stage, health, percentComplete, plannedCompletion, projectedCompletion, extensionLikely }, milestones: { late, slipping, dueIn30 }, cost, papersOwed: { total, byParty }, alerts: { open, byKind }, decisionsWaiting, suggestionsWaiting }`. `cost` is read from the last issued Cost Report only, or `null` |
 | `milestones` | `projectId, filter: late \| due \| all` | `{ milestones: [{ id, name, planned, projected, percent, standing }] }` |

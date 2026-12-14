@@ -9,6 +9,8 @@ import { cockpitPath, type CockpitPathExtra, type ProjectCockpitPane } from '@re
 
 export const FC_LIST_MOST = 20;
 export const FC_LINE_MOST = 300;
+/** A person's projects, on `me` and `identify`: Field Companion reads at most 200, so the rest are counted in `more`. */
+export const FC_PROJECTS_MOST = 200;
 
 /** A line cut to its limit, with an ellipsis where it was cut. */
 export function clip(text: string | undefined, most = FC_LINE_MOST): string {
