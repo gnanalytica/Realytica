@@ -41,6 +41,7 @@ import WorkstreamPage from './pages/projects/departments/WorkstreamPage';
  */
 const About = lazy(() => import('./pages/About'));
 const Members = lazy(() => import('./pages/Members'));
+const Operator = lazy(() => import('./pages/Operator'));
 const Integrations = lazy(() => import('./pages/Integrations'));
 const Setup = lazy(() => import('./pages/Setup'));
 const FieldsSetup = lazy(() => import('./pages/FieldsSetup'));
@@ -184,6 +185,7 @@ export default function App() {
           <Route path="observability" element={<Navigate to="/portfolio" replace />} />
           <Route path="prompts" element={<Navigate to="/portfolio" replace />} />
           <Route path="members" element={<Members />} />
+          <Route path="operator" element={<Operator />} />
           <Route path="law" element={<LawWatch />} />
           <Route path="integrations" element={<Integrations />} />
           <Route path="setup" element={<Setup />} />
