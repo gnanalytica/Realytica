@@ -1172,8 +1172,8 @@ export const foldFileName = (name: string | undefined): string => foldFile(name)
 /** Whether a paper's names share enough words that mean something with a line's title to be offered for it. */
 export const namesShareEnough = (title: string, names: readonly string[]): boolean => sharesEnough(title, names);
 
-/** Whether a line's title has a word that tells papers apart: a title of words any paper carries ("Report") is answered by no name. */
-export const titleTellsApart = (title: string): boolean => meaningful(title).size > 0;
+/** Whether a line's title has a word that tells papers apart: a title only of words any paper carries ("Report") is answered by no name. A short one ("OC") tells them apart. */
+export const titleTellsApart = (title: string): boolean => fold(title).split(' ').some((word) => word && !GENERIC.has(word.length > 4 ? word.replace(/s$/, '') : word));
 
 function fileOf(row: EvidenceRecord | undefined): Pick<ChecklistLine, 'evidenceId' | 'fileName'> {
   return row ? { evidenceId: row.id, fileName: row.attachments[0]?.fileName ?? row.fileName ?? row.title } : {};

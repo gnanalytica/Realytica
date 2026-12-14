@@ -58,6 +58,8 @@ describe('who holds a row, as a reference', () => {
     assert.equal(ownerRefOf('Ravi Kumar', twins), null, 'a name two people answer to names nobody');
     assert.equal(ownerTextOf(PEOPLE[0]!), 'Ravi Kumar');
     assert.equal(ownerTextOf(PEOPLE[2]!), 'site@vendor.example');
+    assert.equal(ownerTextOf(twins[0]!, twins), 'ravi@example.com', 'a name two people share is written as the email, which reads back as them');
+    assert.equal(ownerRefOf(ownerTextOf(twins[0]!, twins), twins), 'm:mem_ravi');
   });
 
   it('lists the open rows with who holds each, and leaves out what is closed', () => {
@@ -140,6 +142,17 @@ describe('suggesting who holds a row', () => {
     const copy: DdProject = { ...p, actions: [] };
     assert.deepEqual(ownerSuggestion(p, { ...base, view: copy, kind: 'action', rowId: action, ownerRef: 'm:mem_ravi', expectOwnerRef: 'm:mem_asha' }), { outcome: 'not_found' });
     assert.deepEqual(ownerSuggestion(p, { ...base, kind: 'finding', rowId: finding, ownerRef: 'm:mem_gone', expectOwnerRef: null }), { outcome: 'unknown_person' });
+  });
+
+  it('hands back the same card when the same request comes again, even after it was accepted', () => {
+    const { p, action } = project();
+    const input = { ...base, kind: 'action' as const, rowId: action, ownerRef: 'm:mem_ravi', expectOwnerRef: 'm:mem_asha', id: 'prp_fc_000000000000000000000002' };
+    const first = ownerSuggestion(p, input);
+    assert.ok(first.outcome === 'suggested');
+    p.chatProposals.push(first.card);
+    commitChatProposal(p, first.card.id, LEAD);
+    const again = ownerSuggestion(p, input);
+    assert.deepEqual([again.outcome, again.outcome === 'held' ? again.card.id : undefined, again.outcome === 'held' ? again.card.status : undefined], ['held', 'prp_fc_000000000000000000000002', 'committed']);
   });
 
   it('is refused on accept where somebody else was given the row meanwhile, and the row keeps them', () => {

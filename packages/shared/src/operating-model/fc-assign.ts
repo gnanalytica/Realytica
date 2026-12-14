@@ -48,9 +48,14 @@ export function ownerRefOf(owner: string | undefined, people: readonly OwnerPers
   return refs.size === 1 ? named[0]!.ref : null;
 }
 
-/** How a row names a person when they are given it: by name, as the web does, else by email. */
-export function ownerTextOf(person: OwnerPerson): string {
-  return person.name?.trim() || person.email;
+/**
+ * How a row names a person when they are given it: by name, as the web does,
+ * where the name reads back as them (`ownerRefOf`); else by email, so a name
+ * two people share never leaves the row held by nobody the board can name.
+ */
+export function ownerTextOf(person: OwnerPerson, people: readonly OwnerPerson[] = [person]): string {
+  const name = person.name?.trim();
+  return name && ownerRefOf(name, people) === person.ref ? name : person.email;
 }
 
 type AssignRow = { id: string; title: string; owner?: string; status: string; updatedAt: string };
@@ -91,7 +96,7 @@ export function openAssignRows(view: DdProject, people: readonly OwnerPerson[]):
   const held = (owner: string | undefined) => {
     const ref = ownerRefOf(owner, people);
     const person = ref ? people.find((p) => p.ref === ref) : undefined;
-    return { ownerRef: ref, ownerName: person ? ownerTextOf(person) : owner?.trim() || null };
+    return { ownerRef: ref, ownerName: person ? person.name?.trim() || person.email : owner?.trim() || null };
   };
   for (const row of view.actions) {
     if (CLOSED.action.has(row.status)) continue;
@@ -111,6 +116,8 @@ export function openAssignRows(view: DdProject, people: readonly OwnerPerson[]):
 export type OwnerSuggestion =
   /** A new card, not yet on the project: the caller names it, puts it on, and saves. */
   | { outcome: 'suggested'; card: ChatProposal }
+  /** The card `id` names is on the project already, decided or not: the same request made again. */
+  | { outcome: 'held'; card: ChatProposal }
   /** The person already holds the row: nothing to suggest. */
   | { outcome: 'unchanged' }
   /** No such row, or not on the copy the person may see. */
@@ -127,7 +134,9 @@ export type OwnerSuggestion =
  * nobody); a row held by anybody else now is a conflict, and nothing is
  * suggested. `view` is the person's own copy: a row they cannot see is not
  * found. `by` names who assigned it, for the card's origin. `id`, where
- * given, names the card, so the same request made twice finds it.
+ * given, names the card, so the same request made twice finds it, before
+ * anything is checked: once accepted, the row is held by the new person and
+ * the same request would otherwise read as a conflict.
  *
  * The card is returned, not put on the project.
  */
@@ -145,6 +154,8 @@ export function ownerSuggestion(
     id?: string;
   },
 ): OwnerSuggestion {
+  const held = input.id ? (project.chatProposals ?? []).find((card) => card.id === input.id) : undefined;
+  if (held) return { outcome: 'held', card: held };
   if (input.view && !rowsOf(input.view, input.kind).some((row) => row.id === input.rowId)) return { outcome: 'not_found' };
   const row = rowsOf(project, input.kind).find((held) => held.id === input.rowId);
   if (!row) return { outcome: 'not_found' };
@@ -153,7 +164,7 @@ export function ownerSuggestion(
   const now = ownerRefOf(row.owner, input.people);
   if (now !== input.expectOwnerRef) return { outcome: 'conflict', ownerRef: now };
   if (now === person.ref) return { outcome: 'unchanged' };
-  const owner = ownerTextOf(person);
+  const owner = ownerTextOf(person, input.people);
   const was = row.owner?.trim();
   const change: RecordChange = { register: input.kind, recordId: row.id, owner, ownerWas: was ?? '' };
   const card = createChatProposal(

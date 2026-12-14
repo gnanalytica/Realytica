@@ -498,11 +498,12 @@ export type OwedPaperLine = PaperLine & { line: OwedRef['line']; open: boolean }
  * among them, as not asked: a paper sent for one fills its row.
  *
  * Read off the project it is handed, so a person's own copy shows them their
- * own lines and no more. Requests are only on the list across the whole
+ * own lines and no more; `outside` reads it as somebody working from a grant
+ * is shown it (`papersOwed`). Requests are only on the list across the whole
  * project, so this is never narrowed to one department.
  */
-export function owedPaperLines(view: DdProject, opts: { now?: string } = {}): OwedPaperLine[] {
-  const owed = papersOwed(view, opts.now ? { now: opts.now } : {});
+export function owedPaperLines(view: DdProject, opts: { now?: string; outside?: boolean } = {}): OwedPaperLine[] {
+  const owed = papersOwed(view, { ...(opts.now ? { now: opts.now } : {}), ...(opts.outside ? { outside: true } : {}) });
   const out: OwedPaperLine[] = [];
   for (const line of [...owed.parties.flatMap((party) => party.lines), ...owed.expected, ...owed.inHand, ...owed.assumed]) {
     const kind = line.key.slice(0, 2);
@@ -532,7 +533,7 @@ export type OpenOwedLine =
  * or to be assumed is owed by nobody; a key on no line of their copy, or a
  * check's document with no row to fill, names nothing.
  */
-export function openOwedLine(view: DdProject, key: string, opts: { now?: string } = {}): OpenOwedLine {
+export function openOwedLine(view: DdProject, key: string, opts: { now?: string; outside?: boolean } = {}): OpenOwedLine {
   if (key.startsWith('f:')) return { ok: false, refused: 'not_a_paper' };
   const line = owedPaperLines(view, opts).find((held) => held.key === key);
   if (!line) return { ok: false, refused: 'not_found' };
@@ -580,14 +581,14 @@ export const PAPER_MATCH_MOST = 5;
 export function owedPaperMatches(
   project: DdProject,
   names: readonly string[],
-  opts: { now?: string; department?: DepartmentKey; mayEdit?: (department: DepartmentKey | undefined) => boolean; most?: number } = {},
+  opts: { now?: string; outside?: boolean; department?: DepartmentKey; mayEdit?: (department: DepartmentKey | undefined) => boolean; most?: number } = {},
 ): { candidates: PaperCandidate[]; more: number } {
   const given = names.map((name) => name.trim()).filter(Boolean);
   // A document two checks expect is one row, listed under each: it is offered once, by the first.
   const rowOf = (line: OwedPaperLine): string => (line.line === 'c' ? `e:${line.requirement!.evidenceId}` : line.key);
   const seen = new Set<string>();
   const open: OwedPaperLine[] = [];
-  for (const line of owedPaperLines(project, opts.now ? { now: opts.now } : {})) {
+  for (const line of owedPaperLines(project, { now: opts.now, outside: opts.outside })) {
     if (!line.open || seen.has(rowOf(line))) continue;
     seen.add(rowOf(line));
     open.push(line);

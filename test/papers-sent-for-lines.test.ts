@@ -153,6 +153,21 @@ describe('matching a paper to the lines owed, by name', () => {
     assert.deepEqual(candidates.map((candidate) => [candidate.title, candidate.sure]), [['Cube test results', false]]);
   });
 
+  it('is sure of a short name that is one line’s own, as “OC”', () => {
+    const p = worked();
+    addChecklistItems(p, 'legal', [{ title: 'OC', owedBy: 'Municipal corporation' }], LEAD);
+    const { candidates } = owedPaperMatches(p, ['OC.pdf'], { now: NOW });
+    assert.deepEqual(candidates.map((candidate) => [candidate.title, candidate.sure]), [['OC', true]]);
+  });
+
+  it('reads the list as somebody working from a grant is shown it', () => {
+    const p = worked();
+    addRequest(p, { title: 'Lift licence copy', recipient: 'Lift vendor', send: true }, LEAD);
+    assert.equal(owedPaperMatches(p, ['Lift licence copy.pdf'], { now: NOW }).candidates.length, 1);
+    assert.deepEqual(owedPaperMatches(p, ['Lift licence copy.pdf'], { now: NOW, outside: true }).candidates, [], 'the firm’s own requests are not on their list');
+    assert.deepEqual(openOwedLine(p, `r:${requestId(p, 'Lift licence copy')}`, { outside: true }), { ok: false, refused: 'not_found' });
+  });
+
   it('offers nothing for a word any paper carries', () => {
     const p = worked();
     addChecklistItems(p, 'construction', [{ title: 'Soil report', owedBy: 'Geo consultant' }, { title: 'Report' }], LEAD);
