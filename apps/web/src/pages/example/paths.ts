@@ -79,7 +79,6 @@ const EXAMPLE_FUNCTION: Record<string, readonly [department: string, fn: string]
   'commercial.inventory': ['commercial', 'Sales'],
   'commercial.buyers': ['commercial', 'Collections'],
   'commercial.handover': ['commercial', 'Handover'],
-  'commercial.operations': ['commercial', 'Operations'],
 };
 
 /** The example's department for one of the product's departments. Design is worked inside Engineering. */

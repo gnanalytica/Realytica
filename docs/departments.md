@@ -11,7 +11,7 @@ How to read the tables:
 - **Situations** are the ones the function's fields wait on, its own and the project's.
 - **Reports** are the ones its file declares, put together from fields.
 
-One function keeps no field sheets: Property management.
+Every function keeps field sheets. Property management (`commercial.operations`) is no longer a function: running a finished property is left to other tools. A project stored with papers filed under it still loads, and they are filed by what they are; its two checks, the condition survey and the maintenance backlog, sit under Handover & defects.
 
 ## Sets kept by period
 
@@ -110,7 +110,6 @@ The Site record's photo stations are kept by period too, a station at a time: ea
 | Sales & leasing inventory (`commercial.inventory`) | Inventory; Bookings and agreements; adds to Units; adds to Units; Buyers (records); Enquiries and site visits; Channel partners (records); Brokerage; Brokerage invoices (records) | 53, 42, 13 | Litigation pending; Leads are called or messaged; Channel partners engaged; Joint development; Lender funded | Sales and collections report |
 | Buyers & collections (`commercial.buyers`) | Collections; Dues by age; Demands (records); Payment plans (records); Cancellations and refunds (records) | 55, 16, 2 | A demand is overdue | None declared |
 | Handover & defects (`commercial.handover`) | Handover; adds to Units; Service requests (records) | 19, 13, 3 | Occupancy certificate issued | None declared |
-| Property management (`commercial.operations`) | No sheet yet | | | |
 
 ## Shared records
 

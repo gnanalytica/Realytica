@@ -25,7 +25,7 @@ The project it serves is a property through its whole life — land, design, app
 | Land | Opportunity · Feasibility · Acquisition |
 | Pre-construction | Design · Approvals · Tender & procurement |
 | Under construction | Mobilisation · Construction · Testing & commissioning · Completion (OC) |
-| Completed | Handover · Operations (property management) |
+| Completed | Handover · Operations |
 
 A phased project can have each phase at its own step; the stage's record on Overview lists the phases standing at a step of their own.
 
@@ -38,9 +38,9 @@ A phased project can have each phase at its own step; the stage's record on Over
 | Engineering & Construction | **Progress & schedule** · **Technical due diligence** · **Site record** · Safety & environment | Live |
 | Design & Architecture | Twenty-two functions under four professions: Architect, Interiors and landscape, Structural engineer, Services engineer | Field sheets only |
 | Procurement & Supply Chain | **BOQ & tenders** · Purchase orders · Vendors · Deliveries | Tenders is live; the rest are field sheets only |
-| Commercial & Operations | Market & pricing · Marketing & launch · Sales & leasing inventory · Buyers & collections · Handover & defects · Property management | Field sheets only; Property management has none |
+| Commercial & Operations | Market & pricing · Marketing & launch · Sales & leasing inventory · Buyers & collections · Handover & defects | Field sheets only |
 
-Bold functions are built in full: a quick assessment, checks, their own registers and a certified report. Every other function but one is a page of **field sheets and documents** and nothing more: no quick assessment, no checks of its own, no certified report. Property management keeps no field sheets. Lenders, Ledgers, Litigation, Marketing and eighteen of Design's functions are new. [departments.md](departments.md) lists every function with its sheets, records, situations and reports.
+Bold functions are built in full: a quick assessment, checks, their own registers and a certified report. Every other function is a page of **field sheets and documents** and nothing more: no quick assessment, no checks of its own, no certified report. Property management is no longer a function. Lenders, Ledgers, Litigation, Marketing and eighteen of Design's functions are new. [departments.md](departments.md) lists every function with its sheets, records, situations and reports.
 
 The menu shows five departments, by one word each: Legal, Finance, Engineering, Commercial, Procurement. Design & Architecture is worked inside Engineering, as its **Design** function; the record underneath still keeps it as a department with its own people and roles. A workstream is called a function in the menu and carries one word on its tab (Title, Approvals, Valuation, Technical, Site and so on).
 
@@ -318,4 +318,4 @@ The definition at the top of this page, line by line, against the code as it sta
 
 ## First release
 
-What is live today: Legal (Title, Approvals), Engineering (Progress, Technical due diligence, Site), Finance (Valuation, Budget) and Procurement (Tenders). The reports are the technical, legal and financial due diligence reports, the status report, the monthly Cost Report and the owner pack, beside screening with an indicative value. Every other function but Property management and the Site record is a page of typed field sheets and documents, opening on what needs a person; Design and Commercial are that and nothing more, with no quick assessment, checks or certified reports of their own. None of the field sheets has been used on a real project.
+What is live today: Legal (Title, Approvals), Engineering (Progress, Technical due diligence, Site), Finance (Valuation, Budget) and Procurement (Tenders). The reports are the technical, legal and financial due diligence reports, the status report, the monthly Cost Report and the owner pack, beside screening with an indicative value. Every other function but the Site record is a page of typed field sheets and documents, opening on what needs a person; Design and Commercial are that and nothing more, with no quick assessment, checks or certified reports of their own. None of the field sheets has been used on a real project.
