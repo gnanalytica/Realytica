@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { standingRecords, standingText } from '@realytica/shared';
 import { changeFc, liveLinkOf, liveLinks, type FcLink } from './documents';
 import { FC_TIMEOUT_MS, postFc } from './client';
-import { firmPeople, firmProjects, projectIdsOf } from './people';
+import { firmPeople, firmProjects, freshFirm, projectIdsOf } from './people';
 import { open } from '../flows/secret-box';
 import { store } from '../store';
 
@@ -67,6 +67,7 @@ export async function pushSync(tenantId: string, opts: { force?: boolean; now?: 
   const now = opts.now ?? new Date();
   const link = await liveLinkOf(tenantId);
   if (!link) return 'not_linked';
+  await freshFirm(tenantId);
   const snapshot = syncSnapshot(tenantId, now);
   const hash = hashOf(snapshot);
   if (!opts.force) {

@@ -147,3 +147,13 @@ export function seatOf(person: FcPerson, project: DdProject, now = new Date()): 
   const view = projectView(project, { kind: 'granted', grant, email: person.email });
   return { view: view.project, complete: view.complete, grant };
 }
+
+/**
+ * The firm's projects as storage has them now, for a read across them: the
+ * index for who is in the firm, and each project's own document, throttled
+ * as the web's reads are. Never throws; what cannot be read is read as held.
+ */
+export async function freshFirm(tenantId: string): Promise<void> {
+  await store.syncIndex().catch(() => undefined);
+  await Promise.all(firmProjects(tenantId).map((project) => store.syncProject(project.id).catch(() => undefined)));
+}

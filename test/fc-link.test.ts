@@ -267,6 +267,13 @@ describe('a call from Field Companion', () => {
     });
   }
 
+  it('to a route that is not there, or not by POST, is refused as unsigned before it is found missing', async () => {
+    const res = await realFetch(`${base}/api/fc/me`, { method: 'GET' });
+    assert.equal(res.status, 401);
+    assert.deepEqual(await fc('nothing_here', { ref: dev, phone: DEV_PHONE }, { unsigned: true }), { status: 401, body: { error: 'unauthorized' } });
+    assert.deepEqual(await fc('nothing_here', { ref: dev, phone: DEV_PHONE }), { status: 404, body: { error: 'not_found' } });
+  });
+
   it('is 503 when the links cannot be read', async () => {
     const { storageAdapter } = await import('../apps/api/src/storage');
     const held = await storageAdapter.getDocument('_integrations', 'fc-links.json');
@@ -467,6 +474,22 @@ describe('notices for Field Companion', () => {
     assert.deepEqual(body.recipients, [dev]);
     assert.equal(body.type, 'notice');
     assert.equal(body.notice.kind, 'alert');
+  });
+
+  it('go out from the notices Realytica writes, for whoever has a phone', async () => {
+    const { sendTold } = await import('../apps/api/src/tell');
+    const before = sent.filter((held) => held.path === 'event').length;
+    const line = (id: string) => ({ id, projectId: lake.id, projectName: lake.name, projectReference: 'RYT-FC1', kind: 'paper_filed' as const, at: new Date().toISOString(), by: 'dev@builders.example', title: 'Soil investigation report filed', action: 'Read it and accept its values.', read: false });
+    await sendTold(await project(lake.id), [
+      { to: 'sita@builders.example', key: 'ntc_e2e', ids: ['ntc_e2e'], lines: [line('ntc_e2e')] },
+      { to: 'vera@builders.example', key: 'ntc_e2e_v', ids: ['ntc_e2e_v'], lines: [line('ntc_e2e_v')] },
+    ]);
+    const posted = sent.filter((held) => held.path === 'event').slice(before).map((held) => JSON.parse(held.raw));
+    assert.equal(posted.length, 1, 'the viewer has no phone and is not sent one');
+    assert.deepEqual(posted[0].recipients, [sita]);
+    assert.equal(posted[0].projectId, lake.id);
+    assert.deepEqual(posted[0].notice.kind, 'paper_filed');
+    assert.equal(posted[0].notice.title, 'Soil investigation report filed');
   });
 
   it('are not tried again after an answer that is final', async () => {

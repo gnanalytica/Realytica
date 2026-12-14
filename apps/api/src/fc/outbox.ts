@@ -27,7 +27,7 @@ import {
   type TellLine,
 } from '@realytica/shared';
 import { changeFc, liveLinkOf, readFc, type FcNoticeKind, type FcOutboxEvent } from './documents';
-import { FC_TIMEOUT_MS, postFc } from './client';
+import { FC_TIMEOUT_MS, FC_URL_ENV, postFc } from './client';
 import { firmPeople, type FcPerson } from './people';
 import { appUrl, clip, projectUrl } from './shape';
 import { endLink } from './sync';
@@ -88,7 +88,8 @@ function eventBody(eventId: string, projectId: string, ref: string, notice: FcNo
 /** Queue notices for people of one firm, once each, and try them at once. Never throws. */
 export async function queueNotices(tenantId: string, notices: ReadonlyArray<{ key: string; projectId: string; email: string; notice: FcNotice }>, now = new Date()): Promise<number> {
   try {
-    if (!notices.length || !(await liveLinkOf(tenantId))) return 0;
+    // A deployment with no Field Companion reads no link store on every notice.
+    if (!notices.length || !process.env[FC_URL_ENV]?.trim() || !(await liveLinkOf(tenantId))) return 0;
     const people = firmPeople(tenantId, now);
     const fresh: FcOutboxEvent[] = [];
     for (const held of notices) {
@@ -125,7 +126,7 @@ function prune(events: FcOutboxEvent[], now: Date): void {
 /** The notices a save took for people, as Field Companion is told them. */
 export async function queueTold(project: DdProject, messages: ReadonlyArray<{ to: string; lines: readonly TellLine[] }>, now = new Date()): Promise<number> {
   const tenantId = tenantOf(project);
-  if (!tenantId) return 0;
+  if (!tenantId || !process.env[FC_URL_ENV]?.trim()) return 0;
   const notices = messages.flatMap((message) =>
     message.lines.map((line) => ({
       key: `tell/${project.id}/${line.id}`,
@@ -146,7 +147,7 @@ export async function queueTold(project: DdProject, messages: ReadonlyArray<{ to
 /** An alert raised, for the people it is sent to. */
 export async function queueAlert(project: DdProject, alert: ProjectAlert, to: readonly string[], now = new Date()): Promise<number> {
   const tenantId = tenantOf(project);
-  if (!tenantId) return 0;
+  if (!tenantId || !process.env[FC_URL_ENV]?.trim()) return 0;
   const notice: FcNotice = {
     kind: alert.key.startsWith('action:') ? 'action_overdue' : 'alert',
     title: alert.title,

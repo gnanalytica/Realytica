@@ -26,13 +26,13 @@ import { CredentialKeyMissing, CredentialUnreadable, open } from '../flows/secre
 import { rateLimit } from '../http/hardening';
 import { ActRefused, actDecide, actPhoto, actRegister, actSay, actSiteLog, type ActSeat, type FcPhoto } from '../fc/act';
 import { FcStoreUnreadable, changeFc, readFc, type FcAct, type FcLink } from '../fc/documents';
-import { fcPrincipal, firmProjects, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
+import { fcPrincipal, firmProjects, freshFirm, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
 import { askAnswer, costAnswer, departmentsOf, meAnswer, milestonesAnswer, papersOwedAnswer, personName, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
 import { FC_HEADER, verifyFc } from '../fc/sign';
 import { endLink, pushSync } from '../fc/sync';
 import { queueFiledWaiting } from '../fc/waiting';
 import { finishAfterReply } from '../runs/background';
-import { store } from '../store';
+import { StoreConflict, store } from '../store';
 
 export const fcRouter = Router();
 
@@ -64,10 +64,6 @@ const header = (req: Request, name: string): string | undefined => {
 
 /** The link the call is signed by, checked over the bytes as sent, before anything is read of them. */
 fcRouter.use((req: FcRequest, res: Response, next: NextFunction) => {
-  if (req.method !== 'POST') {
-    notFound(res);
-    return;
-  }
   const linkId = header(req, FC_HEADER.link);
   const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
   if (!linkId) {
@@ -94,6 +90,8 @@ fcRouter.use((req: FcRequest, res: Response, next: NextFunction) => {
     if (!verifyFc(secret, header(req, FC_HEADER.timestamp), header(req, FC_HEADER.signature), raw).ok) return unauthorized(res);
     await store.syncIndex().catch(() => undefined);
     if (!(store.data.tenants ?? []).some((tenant) => tenant.id === link.tenantId)) return unauthorized(res);
+    // Only now, so that a call not shown to be the link's learns nothing, not even which routes there are.
+    if (req.method !== 'POST') return notFound(res);
     req.fcLink = link;
     req.fcRaw = raw;
     try {
@@ -167,13 +165,14 @@ async function seatOn(res: Response, called: Called, projectId: string, fresh = 
 /* Who, and what is theirs                                               */
 /* ==================================================================== */
 
-fcRouter.post('/identify', (req, res) => {
+fcRouter.post('/identify', async (req, res) => {
   const parsed = z.object({ phone: PHONE }).safeParse(bodyOf(req));
   if (!parsed.success) {
     badRequest(res, 'Send the phone as +<country><number>.');
     return;
   }
   const link = linkOf(req);
+  await freshFirm(link.tenantId);
   const people = peopleByPhone(link.tenantId, parsed.data.phone).map((person) => {
     const ids = new Set(projectIdsOf(person));
     return {
@@ -190,7 +189,8 @@ fcRouter.post('/identify', (req, res) => {
 
 fcRouter.post(
   '/me',
-  asPerson(asked, (_req, res, called) => {
+  asPerson(asked, async (_req, res, called) => {
+    await freshFirm(called.person.tenantId);
     const ids = new Set(projectIdsOf(called.person));
     const projects = firmProjects(called.person.tenantId).filter((project) => ids.has(project.id));
     res.json(meAnswer(called.person, projects.map((project) => ({ project }))));
@@ -200,6 +200,7 @@ fcRouter.post(
 fcRouter.post(
   '/work',
   asPerson(asked.extend({ projectId: PROJECT_ID.optional() }), async (_req, res, called, body) => {
+    if (!body.projectId) await freshFirm(called.person.tenantId);
     const ids = body.projectId ? [body.projectId] : projectIdsOf(called.person);
     const seats: FcSeat[] = [];
     for (const id of ids) {
@@ -339,6 +340,12 @@ fcRouter.post(
           if (body.op !== 'decide') status = 201;
         }
       } catch (err) {
+        if (err instanceof StoreConflict) {
+          // Somebody changed the project at the same moment: nothing is kept, and the same request may be sent again.
+          await store.pullFresh(body.projectId).catch(() => undefined);
+          res.status(409).json({ error: 'conflict', detail: err.message });
+          return;
+        }
         if (!(err instanceof ActRefused)) throw err;
         status = err.status;
         answer = { error: err.code, detail: err.message };
@@ -385,9 +392,14 @@ fcRouter.post('/unlink', (req, res, next) => {
 fcRouter.use((_req, res) => notFound(res));
 
 /** What a handler throws past its own refusals is a failure of this side, said without its insides. */
-fcRouter.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  console.error(`[fc] a call failed: ${err.message}`);
+fcRouter.use((err: Error & { type?: string }, _req: Request, res: Response, _next: NextFunction) => {
   if (res.headersSent) return;
+  // Larger than any call may be: refused before the signature could be checked, as no call of the link's ever is.
+  if (err.type === 'entity.too.large') {
+    res.status(413).json({ error: 'too_large' });
+    return;
+  }
+  console.error(`[fc] a call failed: ${err.message}`);
   if (err instanceof FcStoreUnreadable) {
     unavailable(res);
     return;

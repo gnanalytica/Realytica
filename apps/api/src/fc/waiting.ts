@@ -7,7 +7,7 @@
 import { decidesIn, type DdProject } from '@realytica/shared';
 import { liveLinks } from './documents';
 import { queueNotices, type FcNotice } from './outbox';
-import { firmPeople, firmProjects, seatOf, type FcPerson } from './people';
+import { firmPeople, firmProjects, freshFirm, seatOf, type FcPerson } from './people';
 import { clip, projectUrl } from './shape';
 import { suggestionsFor, type FcSuggestion } from './suggestions';
 
@@ -34,6 +34,7 @@ export async function queueDailyWaiting(now = new Date()): Promise<number> {
   const day = now.toISOString().slice(0, 10);
   let queued = 0;
   for (const link of await liveLinks()) {
+    await freshFirm(link.tenantId);
     const people = firmPeople(link.tenantId, now);
     const notices = firmProjects(link.tenantId).flatMap((project) =>
       people.flatMap((person) => {
