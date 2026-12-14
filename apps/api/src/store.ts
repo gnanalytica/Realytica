@@ -1064,10 +1064,9 @@ export class Store {
       }
       refresh(project);
     }
-    // The projects whose change this save could not write, the first failure that was not a conflict, and what it wrote.
+    // The projects whose change this save could not write, and the first failure that was not a conflict.
     const unwritten: string[] = [];
     let failure: unknown;
-    const written = new Set<string>();
     for (const project of changed) {
       // Off the list since this save began: it is being removed, or has been, and its document is not written back.
       if (!(this.data.projects ?? []).includes(project)) continue;
@@ -1117,7 +1116,6 @@ export class Store {
         if (!(err instanceof StoreConflict || err instanceof StorageConflict)) failure ??= err;
         continue;
       }
-      written.add(project.id);
       // Not written: taken off the list meanwhile, or already written by a save that overlapped this one. That save's
       // copy was made after this one took what was due, so it carries it: it is sent. Off the list, it is given back.
       if (wrote === undefined) {
