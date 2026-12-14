@@ -26,5 +26,5 @@ export function forgetFirm(): void {
 /** Act in another firm: everything on screen is the old firm's, so the app starts again from the portfolio. */
 export function switchFirm(id: string): void {
   writePref(KEY, id);
-  window.location.assign('/portfolio');
+  (globalThis as { location?: { assign(url: string): void } }).location?.assign('/portfolio');
 }
