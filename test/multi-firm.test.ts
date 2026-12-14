@@ -323,4 +323,11 @@ describe('moving a project to another firm', () => {
     assert.equal((await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: sukruti } })).status, 409);
     assert.equal((await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: 'tnt_nowhere' } })).status, 404);
   });
+
+  it('gives an owner already in another firm the phone they carry there', async () => {
+    const res = await call('POST', '/api/operator/firms', { token: op(), body: { name: 'Third Firm', ownerEmail: 'op@runs.example' } });
+    assert.equal(res.status, 201);
+    const { store } = await import('../apps/api/src/store');
+    assert.equal(store.data.memberships!.find((m) => m.tenantId === res.body.firm.id && m.email === 'op@runs.example')!.phone, OP_PHONE);
+  });
 });

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowRightLeft, Building2, UserPlus } from 'lucide-react';
 import { WORKSPACE_ROLES, WORKSPACE_ROLE_HINT, WORKSPACE_ROLE_LABEL, type WorkspaceRole } from '@realytica/shared';
 import { api } from '../lib/api';
-import { forgetMe } from '../lib/useMe';
+import { reloadMe } from '../lib/useMe';
 import { useAsync } from '../lib/useAsync';
 import { Badge, Button, Callout, Card, CardBody, CardHeader, Field, Input, PageHeader, Select, Skeleton, useToast } from '../components/ui/kit';
 
@@ -39,7 +39,7 @@ export default function Operator() {
       const said = await fn();
       await refresh();
       // The switcher lists the signed-in person's firms; adding them to one changes it.
-      forgetMe();
+      reloadMe();
       toast(said, 'good');
     } catch (e) {
       toast(e instanceof Error ? e.message : 'That did not go through', 'critical');

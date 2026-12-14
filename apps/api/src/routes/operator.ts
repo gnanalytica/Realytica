@@ -20,7 +20,7 @@ import { principalOf } from '../auth/middleware';
 import { isNamedOperator } from '../auth/operator';
 import { membershipIdFor } from '../auth/membership-id';
 import { changeFc } from '../fc/documents';
-import { phoneFor } from './members';
+import { phoneFor, setPersonPhone } from './members';
 
 /**
  * The firms on this deployment, for whoever runs it.
@@ -116,7 +116,18 @@ operatorRouter.post('/firms', async (req, res) => {
   const tenant: Tenant = { id: `tnt_${randomUUID().replace(/-/g, '').slice(0, 20)}`, name, createdAt: at };
   // The owner may already be in another firm: they are the same person, in one more firm, and switch between them.
   const known = memberships.find((m) => sameEmail(m.email, ownerEmail));
-  const owner: Membership = { id: membershipIdFor(tenant.id, ownerEmail), tenantId: tenant.id, email: known?.email ?? ownerEmail, ...(known?.name ? { name: known.name } : {}), role: 'owner', invitedBy: me.email, createdAt: at };
+  // Their phone too, so Field Companion knows them on this firm's link; the firm is new, so nobody here holds it.
+  const phone = memberships.find((m) => sameEmail(m.email, ownerEmail) && m.phone)?.phone;
+  const owner: Membership = {
+    id: membershipIdFor(tenant.id, ownerEmail),
+    tenantId: tenant.id,
+    email: known?.email ?? ownerEmail,
+    ...(known?.name ? { name: known.name } : {}),
+    ...(phone && normalisePhone(phone) ? { phone: normalisePhone(phone)! } : {}),
+    role: 'owner',
+    invitedBy: me.email,
+    createdAt: at,
+  };
   tenants.push(tenant);
   memberships.push(owner);
   await store.save();
@@ -174,7 +185,8 @@ operatorRouter.post('/firms/:id/people', async (req, res) => {
       return;
     }
     held.role = role;
-    if (phone && !held.phone) held.phone = phone;
+    // A phone written here is theirs in this firm, on their membership and every grant they hold in it; one carried over fills only an empty one.
+    if (parsed.data.phone?.trim() ? phone : phone && !held.phone) setPersonPhone(tenant.id, held.email, phone);
     await store.save();
     res.json({ firm: tenant.id, email: held.email, role: held.role, ...(held.phone ? { phone: held.phone } : {}), signedIn: Boolean(held.subject), added: false });
     return;
@@ -225,7 +237,7 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
     return;
   }
   await store.syncIndex().catch(() => undefined);
-  await store.syncProject(req.params.id).catch(() => undefined);
+  await store.syncProject(req.params.id, { force: true }).catch(() => undefined);
   const tenants = store.data.tenants ?? [];
   const project = (store.data.projects ?? []).find((p) => p.id === req.params.id);
   if (!project) {
@@ -247,6 +259,15 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
   const grants = (store.data.grants ?? []).filter((g) => g.tenantId === from && g.projectId === project.id);
   const now = new Date().toISOString();
 
+  // What the move changes, as it was, to be put back if it is not written.
+  const was = {
+    tenantId: project.tenantId,
+    updatedAt: project.updatedAt,
+    trail: project.audit.length,
+    memberships: structuredClone(memberships),
+    grants: structuredClone(store.data.grants ?? []),
+  };
+
   const addedAsCollaborators: string[] = [];
   const phonesTakenOff: string[] = [];
   for (const grant of grants) {
@@ -263,7 +284,7 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
     else if (phoneHeldByOther({ memberships, grants: store.data.grants ?? [] }, to.id, grant.phone, grant.email)) {
       delete grant.phone;
       phonesTakenOff.push(grant.email);
-    } else member.phone = grant.phone;
+    } else setPersonPhone(to.id, grant.email, grant.phone);
   }
 
   const inFirm = (email: string) =>
@@ -287,6 +308,13 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
   try {
     await store.save();
   } catch (err) {
+    // Nothing of a move that was not written is left in memory for the next save to write.
+    if (was.tenantId) project.tenantId = was.tenantId;
+    else delete project.tenantId;
+    project.audit.length = was.trail;
+    project.updatedAt = was.updatedAt;
+    store.data.memberships = was.memberships;
+    store.data.grants = was.grants;
     if (err instanceof StoreConflict) {
       res.status(409).json({ error: err.message });
       return;

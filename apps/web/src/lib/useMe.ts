@@ -55,6 +55,12 @@ export function forgetMe(): void {
   listeners.forEach((fn) => fn(null));
 }
 
+/** Ask the server again, and tell every screen showing it: after the firms this person is in have changed. */
+export function reloadMe(): void {
+  cached = null;
+  void load();
+}
+
 // A different person signing in must not inherit the last one's role.
 onAuthChange(() => forgetMe());
 
