@@ -492,3 +492,33 @@ describe('XR-2: unlinking while Field Companion does not answer', () => {
     assert.equal(tries().length, 3, 'not sent again once taken');
   });
 });
+
+describe('XR-4: a notice for somebody Field Companion has not been told of yet', () => {
+  it('has the firm’s snapshot sent first, so the notice is not dropped', async () => {
+    const made = await call('POST', '/api/integrations/field-companion/link', { token: owner(), body: { code: 'RL-ABCD-EFGJ' } });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    linkId = `lnk-review-${links}`;
+    await settle();
+    // A phone put on somebody a moment ago: the ten-minute run has not sent the snapshot since.
+    assert.equal((await call('POST', '/api/members', { token: owner(), body: { email: 'nina@firm.example', role: 'staff', phone: '+919800000021' } })).status, 201);
+    const { store } = await import('../apps/api/src/store');
+    const { membershipIdOf } = await import('../apps/api/src/auth/membership-id');
+    const nina = `m:${membershipIdOf(store.data.memberships!.find((m) => m.email === 'nina@firm.example')!)}`;
+
+    const before = sent.length;
+    const { queueNotices } = await import('../apps/api/src/fc/outbox');
+    await queueNotices(tenantId, [{ key: 'xr4/new-person', projectId: lake.id, email: 'nina@firm.example', notice: { kind: 'alert', title: 'Plan sanction expiring', detail: '', action: 'Open it in Realytica.', url: 'https://app.example.test' } }]);
+    await settle();
+    const after = sent.slice(before);
+    const event = after.findIndex((held) => held.path === 'event' && (JSON.parse(held.raw) as { recipients: string[] }).recipients.includes(nina));
+    const sync = after.findIndex((held) => held.path === 'sync' && (JSON.parse(held.raw) as { people: Array<{ ref: string }> }).people.some((person) => person.ref === nina));
+    assert.ok(event >= 0, 'the notice went');
+    assert.ok(sync >= 0 && sync < event, 'the snapshot naming them went first');
+
+    // Somebody already named goes without another snapshot.
+    const again = sent.length;
+    await queueNotices(tenantId, [{ key: 'xr4/known', projectId: lake.id, email: 'nina@firm.example', notice: { kind: 'alert', title: 'Another', detail: '', action: 'Open it.', url: 'https://app.example.test' } }]);
+    await settle();
+    assert.equal(sent.slice(again).filter((held) => held.path === 'sync').length, 0);
+  });
+});

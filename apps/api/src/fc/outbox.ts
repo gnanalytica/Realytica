@@ -34,7 +34,7 @@ import { changeFc, liveLinkOf, readFc, type FcNoticeKind, type FcOutboxEvent } f
 import { FC_TIMEOUT_MS, FC_URL_ENV, postFc } from './client';
 import { firmPeople, type FcPerson } from './people';
 import { appUrl, clip, projectUrl } from './shape';
-import { endLink } from './sync';
+import { endLink, pushSync } from './sync';
 import { open } from '../flows/secret-box';
 import { finishAfterReply } from '../runs/background';
 import { store } from '../store';
@@ -178,8 +178,9 @@ export async function deliverOutbox(opts: { now?: Date; only?: ReadonlySet<strin
   const now = opts.now ?? new Date();
   const counts = { sent: 0, failed: 0, gaveUp: 0 };
   const due = (await readFc('fc-outbox')).events.filter((event) => event.status === 'pending' && (opts.only ? opts.only.has(event.eventId) : Date.parse(event.nextAttemptAt ?? event.createdAt) <= now.getTime()));
+  const synced = new Set<string>();
   for (const event of due) {
-    const tried = event.kind === 'unlink' ? await deliverUnlink(event) : await deliverNotice(event, now);
+    const tried = event.kind === 'unlink' ? await deliverUnlink(event) : await deliverNotice(event, now, synced);
     const outcome: Outcome = tried.status === 'pending' && event.attempts + 1 >= FC_EVENT_TRIES ? { ...tried, status: 'gave_up' } : tried;
     await changeFc('fc-outbox', (doc) => {
       const held = doc.events.find((row) => row.eventId === event.eventId);
@@ -233,11 +234,26 @@ async function deliverUnlink(event: FcOutboxEvent): Promise<Outcome> {
   return tryPost('/webhooks/realytica/unlink', {}, link, (status) => (status === 401 ? { status: 'sent', lastStatus: status } : undefined));
 }
 
-/** A notice, over the firm's live link. A 401 means Field Companion holds no such link any more: that link ends here too. */
-async function deliverNotice(event: FcOutboxEvent, now: Date): Promise<Outcome> {
-  const link = await liveLinkOf(event.tenantId);
+/**
+ * A notice, over the firm's live link. A 401 means Field Companion holds no
+ * such link any more: that link ends here too.
+ *
+ * Field Companion answers 200 to a notice for somebody its roster does not
+ * hold yet, and drops it. So a notice for anybody the last snapshot it took
+ * did not name (a phone added a moment ago) first has the firm's snapshot
+ * sent, once a run.
+ */
+async function deliverNotice(event: FcOutboxEvent, now: Date, synced: Set<string>): Promise<Outcome> {
+  let link = await liveLinkOf(event.tenantId);
   if (!link || !event.body) return { status: 'gave_up', lastError: 'The firm is no longer linked to Field Companion.' };
-  const outcome = await tryPost('/webhooks/realytica/event', JSON.parse(event.body), link, (status) =>
+  const body = JSON.parse(event.body) as { recipients?: string[] };
+  if (!synced.has(event.tenantId) && (body.recipients ?? []).some((ref) => !link!.syncedRefs?.includes(ref))) {
+    synced.add(event.tenantId);
+    await pushSync(event.tenantId, { force: true, now }).catch((err: Error) => console.warn(`[fc] could not send ${event.tenantId}'s snapshot ahead of a notice: ${err.message}`));
+    link = await liveLinkOf(event.tenantId);
+    if (!link) return { status: 'gave_up', lastError: 'The firm is no longer linked to Field Companion.' };
+  }
+  const outcome = await tryPost('/webhooks/realytica/event', body, link, (status) =>
     status === 401 ? { status: 'gave_up', lastStatus: status, lastError: 'Field Companion holds no such link any more.' } : undefined,
   );
   // That link, and no other: the firm may have linked again since this was sent.

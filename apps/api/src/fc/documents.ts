@@ -41,6 +41,8 @@ export interface FcLink {
   lastSyncOk?: boolean;
   lastSyncError?: string;
   syncHash?: string;
+  /** The people (refs) the last snapshot Field Companion took named: a notice for anybody else waits for a snapshot first. */
+  syncedRefs?: string[];
   /** Set when the link ended, from either side. Nothing is sent or answered after. */
   endedAt?: string;
   endedBy?: string;

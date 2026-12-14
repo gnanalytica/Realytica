@@ -97,6 +97,7 @@ export async function pushSync(tenantId: string, opts: { force?: boolean; now?: 
     else {
       delete live.lastSyncError;
       live.syncHash = hash;
+      live.syncedRefs = snapshot.people.map((person) => person.ref);
     }
   });
   return error ? 'failed' : 'sent';
