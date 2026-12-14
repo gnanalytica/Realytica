@@ -7,13 +7,16 @@
  *
  * - `m:<membershipId>` for a member of the firm (owner, manager, staff or
  *   viewer), and for a collaborator who holds no grant with a phone;
- * - `g:<grantId>` for a collaborator, by the earliest live grant of theirs
- *   that carries the phone.
+ * - `g:<grantId>` for a collaborator, by the earliest grant of theirs that
+ *   carries the phone, live or ended: a grant that ends is kept on record, so
+ *   the reference stays the same while their other grants come and go.
  *
  * A `g:` reference is the person's, not the grant's: what they reach is every
  * project their live grants open, the same as when they sign in. A reference
- * is accepted only while the record it names is in the linked firm, is live,
- * and still carries the phone the call says.
+ * is accepted only while the record it names is in the linked firm and still
+ * carries the phone the call says, and, for a `g:`, while the person holds a
+ * live grant or a membership there; a grant of theirs that has ended still
+ * names them, as it did before it ended.
  */
 
 import {
@@ -46,14 +49,16 @@ export interface FcPerson {
 
 const fold = (email: string): string => email.trim().toLowerCase();
 
-function liveGrantsOf(tenantId: string, now: Date): ProjectGrant[] {
-  return (store.data.grants ?? []).filter((grant) => grant.tenantId === tenantId && !grantHasExpired(grant, now)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+/** Every grant in the firm, live or ended, earliest first. */
+function grantsOf(tenantId: string): ProjectGrant[] {
+  return (store.data.grants ?? []).filter((grant) => grant.tenantId === tenantId).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
 }
 
 /** Every person in the firm who carries a phone, each once, with their reference. */
 export function firmPeople(tenantId: string, now = new Date()): FcPerson[] {
   const members = (store.data.memberships ?? []).filter((member) => member.tenantId === tenantId);
-  const grants = liveGrantsOf(tenantId, now);
+  const every = grantsOf(tenantId);
+  const grants = every.filter((grant) => !grantHasExpired(grant, now));
   const emails = new Map<string, string>();
   for (const row of [...members, ...grants]) if (!emails.has(fold(row.email))) emails.set(fold(row.email), row.email);
   const out: FcPerson[] = [];
@@ -61,9 +66,11 @@ export function firmPeople(tenantId: string, now = new Date()): FcPerson[] {
     const membership = members.find((member) => fold(member.email) === key);
     const held = grants.filter((grant) => fold(grant.email) === key);
     const firmRole: WorkspaceRole = membership?.role ?? 'collaborator';
-    const withPhone = held.find((grant) => grant.phone);
+    // Named by the earliest grant with a phone, ended ones included, so the reference outlives that grant. The phone itself is read off a live one.
+    const live = held.find((grant) => grant.phone);
+    const withPhone = live ? every.find((grant) => fold(grant.email) === key && grant.phone === live.phone) : undefined;
     const memberRef = membership?.phone && (firmRole !== 'collaborator' || !withPhone);
-    const phone = memberRef ? membership!.phone : withPhone?.phone;
+    const phone = memberRef ? membership!.phone : live?.phone;
     if (!phone) continue;
     out.push({
       ref: memberRef ? `m:${membershipIdOf(membership!)}` : `g:${withPhone!.id}`,
@@ -98,9 +105,10 @@ export function personByRef(tenantId: string, ref: string, phone: string, now = 
     if (!membership || membership.phone !== phone) return undefined;
     return people.find((person) => sameEmail(person.email, membership.email));
   }
-  const grant = liveGrantsOf(tenantId, now).find((held) => held.id === id);
+  // A grant of theirs that has ended still names them: what they reach is worked out from their live grants all the same.
+  const grant = grantsOf(tenantId).find((held) => held.id === id);
   if (!grant || grant.phone !== phone) return undefined;
-  return people.find((person) => sameEmail(person.email, grant.email));
+  return people.find((person) => sameEmail(person.email, grant.email) && person.phone === phone);
 }
 
 /** The principal a person acts as on a call from Field Companion. */
