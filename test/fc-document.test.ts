@@ -250,5 +250,9 @@ describe('papers_owed', () => {
     assert.ok(papers.some((paper) => paper.key?.startsWith('c:')), 'a document the checks expect has its key too');
     assert.ok(papers.every((paper) => !paper.key?.startsWith('f:')));
     assert.ok(papers.every((paper) => paper.standing === undefined || ['not_asked', 'asked', 'answered', 'partial'].includes(paper.standing)));
+    // A grant holder's copy holds no list of the firm's, and is read as they are shown it.
+    const sam = await fc('papers_owed', { ...as('sam'), projectId: tower.id });
+    assert.equal(sam.status, 200);
+    assert.ok(!sam.body.parties.flatMap((party: { papers: Array<{ key?: string }> }) => party.papers).some((paper: { key?: string }) => paper.key?.startsWith('l:')));
   });
 });

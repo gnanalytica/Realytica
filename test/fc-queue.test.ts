@@ -82,6 +82,19 @@ describe('queue', () => {
   });
 });
 
+describe('a line the board cannot keep', () => {
+  it('is left off the list and counted in more, so the answer stays one the board reads', async () => {
+    const { queueAnswer, FC_QUEUE_ID_MOST } = await import('../apps/api/src/fc/queue');
+    const p = createProject({ name: 'Long keys', type: 'residential', location: 'Ring Road', city: 'Kadamba', currentStage: 'construction' }, 'RYT-B2L', 'asha@firm.example');
+    addChecklistItems(p, 'construction', [{ title: 'Short key', owedBy: 'Hill Builders' }, { title: 'Long key', owedBy: 'Hill Builders' }], 'asha@firm.example');
+    p.checklist!.find((item) => item.title === 'Long key')!.id = `chk_${'x'.repeat(FC_QUEUE_ID_MOST)}`;
+    const mayDecide = Object.assign(() => true, {});
+    const answer = queueAnswer([{ person: undefined as never, project: p, view: p, complete: true, mayDecide }], [], new Date('2026-12-14T06:00:00Z'));
+    assert.deepEqual(answer.items.map((item) => item.title), ['Short key']);
+    assert.equal(answer.more, 1);
+  });
+});
+
 describe('act op assign', () => {
   it('suggests the owner, from the exact example body, and gives the row to them only when a lead accepts it', async () => {
     const body = { ...as('asha'), requestId: '5d1c2b3a-0f9e-4e2d-8c1b-0a9f8e7d6c5b', op: 'assign', projectId: tower.id, kind: 'finding', rowId: ids.finding, ownerRef: refs.ravi, expectOwnerRef: null };

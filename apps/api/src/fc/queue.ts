@@ -31,6 +31,14 @@ import { appUrl, clip, projectUrl } from './shape';
 /** At most this many items in one answer; `more` counts the rest. */
 export const FC_QUEUE_MOST = 100;
 
+/**
+ * The longest id the board keeps for an item. A document the checks expect
+ * with no row of its own is keyed by its section and title, which can run
+ * past it; such a line is left off the list and counted in `more`, rather
+ * than make the whole answer one the board cannot read.
+ */
+export const FC_QUEUE_ID_MOST = 120;
+
 const ROW_PANE = { finding: 'findings', risk: 'risks', action: 'actions' } as const;
 
 export interface QueueItem {
@@ -119,7 +127,9 @@ export function queueItemsOf(seat: FcSeat & { complete: boolean }, people: reado
 
 /** The board's list across the projects asked about: what is due first, then what has no day; at most a hundred. */
 export function queueAnswer(seats: ReadonlyArray<FcSeat & { complete: boolean }>, people: readonly OwnerPerson[], now: Date): { items: QueueItem[]; more: number } {
-  const items = seats.flatMap((seat) => queueItemsOf(seat, people, now));
+  const every = seats.flatMap((seat) => queueItemsOf(seat, people, now));
+  const items = every.filter((item) => item.id.length <= FC_QUEUE_ID_MOST);
+  const unlisted = every.length - items.length;
   items.sort((a, b) => (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.projectId.localeCompare(b.projectId) || a.title.localeCompare(b.title));
-  return { items: items.slice(0, FC_QUEUE_MOST), more: Math.max(0, items.length - FC_QUEUE_MOST) };
+  return { items: items.slice(0, FC_QUEUE_MOST), more: Math.max(0, items.length - FC_QUEUE_MOST) + unlisted };
 }

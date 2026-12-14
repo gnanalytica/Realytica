@@ -232,7 +232,7 @@ function read<S extends z.ZodTypeAny>(schema: S, answer: (seat: FcSeat, body: z.
 fcRouter.post('/status', read(onProject, (seat, _body, now) => statusAnswer(seat, now)));
 fcRouter.post('/milestones', read(onProject.extend({ filter: z.enum(['late', 'due', 'all']).default('all') }), (seat, body, now) => milestonesAnswer(seat.view, body.filter, now)));
 fcRouter.post('/cost', read(onProject, (seat) => costAnswer(seat.view) ?? noCostReport(seat.view)));
-fcRouter.post('/papers_owed', read(onProject, (seat, _body, now) => papersOwedAnswer(seat.view, now)));
+fcRouter.post('/papers_owed', read(onProject, (seat, _body, now) => papersOwedAnswer(seat.view, now, seat.person.firmRole === 'collaborator')));
 fcRouter.post(
   '/registers',
   read(onProject.extend({ kind: z.enum(['findings', 'risks', 'actions', 'decisions']), state: z.enum(['open', 'all']).default('open') }), (seat, body) => registersAnswer(seat.view, body.kind, body.state)),

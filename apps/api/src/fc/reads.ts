@@ -197,8 +197,9 @@ type OwedRow = { title: string; source: string; pane: string; extra?: { item?: s
  * else by its title where only one line of that kind has it. Undefined where
  * none does, and the row is answered as before, with no key.
  */
-function lineFinder(view: DdProject, now: Date): (row: OwedRow) => PaperLine | undefined {
-  const owed = papersOwed(view, { now: now.toISOString() });
+function lineFinder(view: DdProject, now: Date, outside: boolean): (row: OwedRow) => PaperLine | undefined {
+  // Read as a grant holder is shown the list: that a reply waits is the firm's own, so their standing never says it.
+  const owed = papersOwed(view, { now: now.toISOString(), ...(outside ? { outside: true } : {}) });
   const lines = [...owed.parties.flatMap((party) => party.lines), ...owed.expected].filter((line) => !line.key.startsWith('f:'));
   const byKey = new Map(lines.map((line) => [line.key, line] as const));
   const byEvidence = new Map<string, PaperLine>();
@@ -215,9 +216,9 @@ function lineFinder(view: DdProject, now: Date): (row: OwedRow) => PaperLine | u
   };
 }
 
-export function papersOwedAnswer(view: DdProject, now: Date) {
+export function papersOwedAnswer(view: DdProject, now: Date, outside = false) {
   const papers = acrossProjects([view], now).papers;
-  const lineOf = lineFinder(view, now);
+  const lineOf = lineFinder(view, now, outside);
   const parties = capped(
     papers.parties.map((party) => {
       const rows = capped(
