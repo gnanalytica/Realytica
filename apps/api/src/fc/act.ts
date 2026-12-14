@@ -13,6 +13,11 @@
  *   checked against the words), cards waiting. Nothing else is: nothing is
  *   accepted, and no record the rules would have written is.
  * - `decide`: a lead's or signer's decisions on suggestions (`suggestions.ts`).
+ *
+ * `say` and `decide` keep their answer on the project, by request, written
+ * with the change; `site_log` and `register` are named by the request; a
+ * photograph is stored under it. So the same request done twice, on any
+ * instance, is done once.
  * - `register`: a finding, risk or action, waiting as a suggested row.
  *
  * Every op first asks the web's write gate: a viewer of the firm, or somebody
@@ -97,6 +102,29 @@ function mayEditConstruction(seat: ActSeat): void {
 }
 
 const keyHash = (seat: ActSeat): string => createHash('sha256').update(`${seat.person.tenantId}/${seat.person.ref}/${seat.requestId}`).digest('hex').slice(0, 24);
+
+/** How long, and how many, requests are remembered on a project: past any retry of Field Companion's. */
+const DONE_KEPT_MS = 7 * 86_400_000;
+const DONE_MOST = 200;
+
+const doneId = (seat: ActSeat): string => `fca_${keyHash(seat)}`;
+
+/**
+ * The answer this request got when it was done on this project before. Kept
+ * on the project with the change itself, so a request done again on any
+ * instance after its answer was lost (the claim lapsed, the answer never
+ * recorded) answers the same and writes nothing twice.
+ */
+function doneBefore(seat: ActSeat): unknown {
+  return (seat.project.fcActs ?? []).find((mark) => mark.id === doneId(seat))?.answer;
+}
+
+function markDone(seat: ActSeat, answer: unknown): void {
+  const id = doneId(seat);
+  const at = seat.now.getTime();
+  const kept = (seat.project.fcActs ?? []).filter((mark) => mark.id !== id && at - Date.parse(mark.at) < DONE_KEPT_MS);
+  seat.project.fcActs = [...kept.slice(-(DONE_MOST - 1)), { id, at: seat.now.toISOString(), answer }];
+}
 
 /* ==================================================================== */
 /* photo                                                                 */
@@ -192,8 +220,12 @@ export function actSiteLog(
 
 const NEVER_DECIDES: MayDecide = Object.assign(() => false, {});
 
-export function actSay(seat: ActSeat, text: string): { answer: { suggested: Array<{ place: string; label: string; value: string }>; url: string }; suggested: FcSuggestion[] } {
+type SayAnswer = { suggested: Array<{ place: string; label: string; value: string }>; url: string };
+
+export function actSay(seat: ActSeat, text: string): { answer: SayAnswer; suggested: FcSuggestion[] } {
   mayWrite(seat);
+  const before = doneBefore(seat);
+  if (before) return { answer: before as SayAnswer, suggested: [] };
   const { project } = seat;
   const actor = seat.person.email;
   const canvas = structuredClone(seat.view);
@@ -207,15 +239,21 @@ export function actSay(seat: ActSeat, text: string): { answer: { suggested: Arra
   const reach = seat.complete ? () => true : seat.grant ? fieldsInReach(seat.grant) : () => false;
   mergeConversation(project, canvas, actor, turnsBefore, reach);
   const suggested = waitingSuggestions(project).filter((item) => item.turnId && turnIds.has(item.turnId) && (item.target.kind === 'field' || !cardsBefore.has(item.id)));
-  return { answer: { suggested: suggested.map(({ place, label, value }) => ({ place, label, value })), url: projectUrl(project.id, 'overview') }, suggested };
+  const answer = { suggested: suggested.map(({ place, label, value }) => ({ place, label, value })), url: projectUrl(project.id, 'overview') };
+  markDone(seat, answer);
+  return { answer, suggested };
 }
 
 /* ==================================================================== */
 /* decide                                                                */
 /* ==================================================================== */
 
-export function actDecide(seat: ActSeat, decisions: readonly FcDecision[]) {
+type DecideAnswer = { done: string[]; refused: Array<{ suggestionId: string; why: string }> };
+
+export function actDecide(seat: ActSeat, decisions: readonly FcDecision[]): DecideAnswer {
   mayWrite(seat);
+  const before = doneBefore(seat);
+  if (before) return before as DecideAnswer;
   const out = decideSuggestions(seat.project, seat.view, decisions, { email: seat.person.email, actor: seat.person.email, mayDecide: seat.mayDecide, workspaceRole: seat.person.firmRole });
   if (out.done.length) {
     const accepted = out.done.filter((item) => item.accepted).length;
@@ -228,7 +266,9 @@ export function actDecide(seat: ActSeat, decisions: readonly FcDecision[]) {
     );
     refreshProjectDerived(seat.project);
   }
-  return { done: out.done.map((item) => item.suggestionId), refused: out.refused };
+  const answer: DecideAnswer = { done: out.done.map((item) => item.suggestionId), refused: out.refused };
+  markDone(seat, answer);
+  return answer;
 }
 
 /* ==================================================================== */

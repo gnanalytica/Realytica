@@ -186,7 +186,11 @@ The test vector: secret `0123456789abcdef0123456789abcdef0123456789abcdef0123456
 
 `403 {"error":"not_allowed"}`: the ref does not name that phone in the firm, or the person may not do that. `404 {"error":"not_found"}`: no such project for them, or no such route. A body larger than 5 MB is `413` before its signature can be checked, and more than 600 calls a minute from one address is `429`. `400 {"error":"bad_request","detail"}`: a body that does not fit.
 
-`act` is done once for each `requestId` a person sends: the answer is kept seven days and given again, status and all, to the same request. Every op done is `200`. The request is claimed in storage before anything is written, so the same request reaching another instance while the first works is answered `202 {"status":"working"}` and does nothing; ask again with the same id for the answer. A claim older than five minutes was a call that died, and is taken over.
+`act` is done once for each `requestId` a person sends: the answer is kept seven days and given again, status and all, to the same request. Every op done is `200`. The request is claimed in storage before anything is written, so the same request reaching another instance while the first works is answered `202 {"status":"working"}` and does nothing; ask again with the same id for the answer. A claim older than five minutes was a call that died, and is taken over. Taken over, a request whose write had landed does not write again: `say` and `decide` keep their answer on the project with the change, a `site_log` entry and a `register` row are named by the request, and a photograph is stored under it. So it is safe to send the same `requestId` again after any answer that is not `200`, `403` or `404`.
+
+`409 {"error":"conflict"}` means nothing of the act was written: somebody changed the same project at the same moment, the claim is given back, and the same request may be sent again at once. A conflict on another project, or on the workspace document, is not the act's: its own project was written, and it is answered `200` and kept. `503` is the store not answering; `500` is a write that failed, and nothing of it is held to be written later.
+
+Before any op, the web's write gate: a viewer of the firm, or a collaborator whose grant is read-only, is `403` on every op, whatever a stale team list says.
 
 | `op` | Body | Answers | Who |
 |---|---|---|---|

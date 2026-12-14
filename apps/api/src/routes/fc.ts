@@ -336,6 +336,43 @@ async function releaseAct(key: string, claim: string): Promise<void> {
   }).catch((err: Error) => console.warn(`[fc] could not give back request ${key}: ${err.message}`));
 }
 
+/**
+ * Save an act's project. A conflict on another project, or on the workspace
+ * document, is not this act's: its own project was written, and it stands.
+ */
+async function saveOwn(projectId: string): Promise<void> {
+  try {
+    await store.save();
+  } catch (err) {
+    if (err instanceof StoreConflict && err.wrote(projectId)) {
+      console.warn(`[fc] an act on ${projectId} was written; the save was refused elsewhere: ${err.message}`);
+      return;
+    }
+    throw err;
+  }
+}
+
+/** How many times the answer to a request is tried to be kept, and the wait before each: the act behind it is already written. */
+const KEEP_ATTEMPTS = 5;
+
+async function keepAnswer(key: string, act: FcAct): Promise<boolean> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await changeFc('fc-acts', (doc) => {
+        doc.acts = doc.acts.filter((held) => held.key !== key);
+        doc.acts.push(act);
+      });
+      return true;
+    } catch (err) {
+      if (!(err instanceof FcStoreUnreadable) || attempt + 1 >= KEEP_ATTEMPTS) {
+        console.warn(`[fc] could not keep the answer to ${key}: ${(err as Error).message}`);
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** attempt));
+    }
+  }
+}
+
 fcRouter.post(
   '/act',
   asPerson(actSchema, async (_req, res, called, body) => {
@@ -381,7 +418,7 @@ fcRouter.post(
           else if (body.op === 'decide') answer = actDecide(actSeat, body.decisions);
           else ({ answer, suggested: filed } = actRegister(actSeat, body, claimed.photos));
           seat.project.updatedAt = new Date().toISOString();
-          await store.save();
+          await saveOwn(body.projectId);
           // Written: from here the request is not given back, so a retry while its answer is not kept does not do it twice.
           claim = undefined;
         }
@@ -391,14 +428,23 @@ fcRouter.post(
           await store.pullFresh(body.projectId).catch(() => undefined);
           return unkept(409, { error: 'conflict', detail: err.message });
         }
-        if (!(err instanceof ActRefused)) throw err;
+        if (!(err instanceof ActRefused)) {
+          // Not written, for another reason: the change is dropped here too, so no later save writes it behind a 500.
+          // Whatever of it did land carries the request's mark, and the same request finds it.
+          if (body.op !== 'photo') await store.revert(body.projectId).catch(() => undefined);
+          throw err;
+        }
         status = err.status;
         answer = { error: err.code, detail: err.message };
       }
-      await changeFc('fc-acts', (doc) => {
-        doc.acts = doc.acts.filter((act) => act.key !== key);
-        doc.acts.push({ key, at: called.now.toISOString(), status, answer, ...(photo ? { photo } : {}) } satisfies FcAct);
-      });
+      // Tried until it is kept: a request whose answer is not kept is held "working" for minutes, then done again.
+      const kept = await keepAnswer(key, { key, at: called.now.toISOString(), status, answer, ...(photo ? { photo } : {}) });
+      // A photograph is found by a later entry only through its kept answer: not kept, it is given back and sent again.
+      if (!kept && photo) {
+        unavailable(res);
+        return;
+      }
+      // Anything else is answered all the same: what was done is written, and its mark on the project answers the same request again.
       claim = undefined;
       res.status(status).json(answer);
       if (filed.length) finishAfterReply(queueFiledWaiting(seat.project, called.person.tenantId, filed, called.person.email, body.requestId, called.now));

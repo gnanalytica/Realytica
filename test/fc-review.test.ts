@@ -342,3 +342,122 @@ describe('XR-11: a link code as a person types it', () => {
     assert.equal(linkCodeOf('RL-ABC'), undefined);
   });
 });
+
+describe('A-1 and XR-5: the same act done again, its answer lost', () => {
+  const said = (requestId: string, text = 'Add a finding: water seeping at the lift pit wall') => ({ ref: asha, phone: ASHA, requestId, op: 'say', projectId: lake.id, text });
+  const forget = async (requestId: string) => {
+    const { changeFc } = await import('../apps/api/src/fc/documents');
+    await changeFc('fc-acts', (doc) => {
+      doc.acts = doc.acts.filter((act) => !act.key.endsWith(`/${requestId}`));
+    });
+  };
+  const counts = async () => {
+    const held = await project(lake.id);
+    return { cards: held.chatProposals.length, turns: held.conversation.length };
+  };
+
+  it('say, done again after its answer was lost, answers the same and suggests nothing twice', async () => {
+    const first = await fc('act', said('say-again'));
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.ok(first.body.suggested.length >= 1);
+    const after = await counts();
+    await forget('say-again');
+    const again = await fc('act', said('say-again'));
+    assert.deepEqual(again, first);
+    assert.deepEqual(await counts(), after, 'no second turn, no second suggestion');
+    // Its mark is the firm's: a grant's copy of the project does not carry it.
+    const { projectView } = await import('@realytica/shared');
+    const { store } = await import('../apps/api/src/store');
+    const grant = store.data.grants!.find((held) => held.id === 'grant-sam')!;
+    assert.ok((await project(lake.id)).fcActs?.length);
+    assert.equal(projectView(await project(lake.id), { kind: 'granted', grant, email: grant.email }).project.fcActs, undefined);
+  });
+
+  it('decide, done again after its answer was lost, answers what it decided, not that everything was refused', async () => {
+    const waiting = (await fc('suggestions', { ref: asha, phone: ASHA, projectId: lake.id })).body.items as Array<{ id: string }>;
+    assert.ok(waiting.length >= 1);
+    const body = { ref: asha, phone: ASHA, requestId: 'decide-again', op: 'decide', projectId: lake.id, decisions: [{ suggestionId: waiting[0]!.id, accept: true }] };
+    const first = await fc('act', body);
+    assert.deepEqual(first.body.done, [waiting[0]!.id]);
+    await forget('decide-again');
+    assert.deepEqual(await fc('act', body), first);
+  });
+
+  it('written while the save was refused elsewhere, it is answered and kept, and the same request is that answer', async () => {
+    const { store, StoreConflict } = await import('../apps/api/src/store');
+    const real = store.save.bind(store);
+    store.save = async () => {
+      await real();
+      store.save = real;
+      throw new StoreConflict(undefined, { projects: ['prj_somebody_elses'], workspace: true });
+    };
+    let first: { status: number; body: any };
+    try {
+      first = await fc('act', said('say-elsewhere', 'Add a finding: honeycombing on the column at grid D2'));
+    } finally {
+      store.save = real;
+    }
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    const after = await counts();
+    assert.deepEqual(await fc('act', said('say-elsewhere', 'Add a finding: honeycombing on the column at grid D2')), first);
+    assert.deepEqual(await counts(), after);
+  });
+
+  it('its answer not kept, it is answered all the same, and done once when the claim lapses', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const { StorageConflict } = await import('../apps/api/src/storage/types');
+    const { changeFc } = await import('../apps/api/src/fc/documents');
+    const realSave = store.save.bind(store);
+    const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+    let busy = false;
+    storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+      if (busy && args[1] === 'fc-acts.json') throw new StorageConflict('fc-acts.json');
+      return realPut(...args);
+    };
+    store.save = async () => {
+      await realSave();
+      busy = true;
+    };
+    let first: { status: number; body: any };
+    try {
+      first = await fc('act', said('say-unkept', 'Add a finding: rebar exposed at the parapet'));
+    } finally {
+      busy = false;
+      store.save = realSave;
+      storageAdapter.putDocumentIf = realPut;
+    }
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    const after = await counts();
+    // Its claim is still held: the same request is "working" until it lapses.
+    assert.deepEqual(await fc('act', said('say-unkept', 'Add a finding: rebar exposed at the parapet')), { status: 202, body: { status: 'working' } });
+    await changeFc('fc-acts', (doc) => {
+      for (const act of doc.acts) if (act.key.endsWith('/say-unkept')) act.at = new Date(Date.now() - 10 * 60_000).toISOString();
+    });
+    assert.deepEqual(await fc('act', said('say-unkept', 'Add a finding: rebar exposed at the parapet')), first);
+    assert.deepEqual(await counts(), after, 'done once');
+  });
+});
+
+describe('A-1: an act whose write failed for another reason', () => {
+  it('leaves nothing of it in memory for a later save to write behind the 500', async () => {
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+    const before = (await project(lake.id)).chatProposals.length;
+    storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+      if (args[0] === lake.id && args[1] === 'project.json') throw new Error('storage is down');
+      return realPut(...args);
+    };
+    let failed: { status: number; body: any };
+    try {
+      failed = await fc('act', { ref: asha, phone: ASHA, requestId: 'say-down', op: 'say', projectId: lake.id, text: 'Add a finding: spalling on the retaining wall' });
+    } finally {
+      storageAdapter.putDocumentIf = realPut;
+    }
+    assert.equal(failed.status, 500);
+    assert.equal((await project(lake.id)).chatProposals.length, before, 'the change is not held to be written later');
+    // Sent again, it is done once.
+    assert.equal((await fc('act', { ref: asha, phone: ASHA, requestId: 'say-down', op: 'say', projectId: lake.id, text: 'Add a finding: spalling on the retaining wall' })).status, 200);
+    assert.equal((await project(lake.id)).chatProposals.length, before + 1);
+  });
+});

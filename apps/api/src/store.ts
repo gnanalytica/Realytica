@@ -1304,6 +1304,21 @@ export class Store {
     throw new StoreConflict();
   }
 
+  /**
+   * Drop a change of this instance's own to a project that a save could not
+   * write for a reason other than a conflict (storage failing, say): the
+   * stored copy is taken as the held one, so the next save does not write the
+   * change behind the back of a caller who was told it failed. Whatever the
+   * failed write did land is in the stored copy. Throws when storage cannot
+   * be read.
+   */
+  async revert(id: string): Promise<void> {
+    const held = (this.data.projects ?? []).find((project) => project.id === id);
+    if (!held || this.persistedAt.get(id) === held.updatedAt) return;
+    const stored = await this.readShard(id, true);
+    if (stored) this.takeStored(held, stored);
+  }
+
   /** The stored copy, taken as the held one in place of a change that could not be written. */
   private takeStored(held: DdProject, stored: Shard): void {
     this.replaced.set(held.id, (this.replaced.get(held.id) ?? 0) + 1);
