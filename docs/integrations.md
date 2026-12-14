@@ -146,7 +146,7 @@ An owner or a manager opens Integrations › Field Companion, pastes the code Fi
 | Route (signed in, owner or manager) | Body | Answers |
 |---|---|---|
 | `GET /api/integrations/field-companion` | | `{ link, missing }`: `link.linked`, `orgName`, `linkedAt`, `linkedBy`, `lastSyncAt`, `lastSyncOk`, `lastSyncError`, or the last `ended` link; `missing` is a sentence for each setting that is absent |
-| `POST /api/integrations/field-companion/link` | `{ code }` | `201 { link }`. `400` a code that is not one, or one Field Companion does not know, has used or let expire; `409` already linked; `429` Field Companion asks to wait; `502` it did not answer, or answered wrongly: try again with the same code; `503` a setting is missing |
+| `POST /api/integrations/field-companion/link` | `{ code }` | `201 { link }`. `400` a setting is missing, a code that is not one, or one Field Companion does not know, has used or let expire; `409` already linked; `429` Field Companion asks to wait; `502` it did not answer, or answered wrongly: try again with the same code |
 | `POST /api/integrations/field-companion/resync` | | `{ outcome, link }`: the projects and people sent again now |
 | `POST /api/integrations/field-companion/unlink` | | `{ told, link }`: Field Companion is told with a signed `POST /webhooks/realytica/unlink` and body `{}`; the link ends here whether or not it answered |
 
@@ -184,7 +184,7 @@ The test vector: secret `0123456789abcdef0123456789abcdef0123456789abcdef0123456
 | `resync` | `{}` | `202`: the snapshot is sent again |
 | `unlink` | exactly `{}` | `200 {}`: the link ends here |
 
-`403 {"error":"not_allowed"}`: the ref does not name that phone in the firm, or the person may not do that. `404 {"error":"not_found"}`: no such project for them, or no such route. `400 {"error":"bad_request","detail"}`: a body that does not fit.
+`403 {"error":"not_allowed"}`: the ref does not name that phone in the firm, or the person may not do that. `404 {"error":"not_found"}`: no such project for them, or no such route. A body larger than 5 MB is `413` before its signature can be checked, and more than 600 calls a minute from one address is `429`. `400 {"error":"bad_request","detail"}`: a body that does not fit.
 
 `act` is done once for each `requestId` a person sends: the answer is kept seven days and given again, status and all, to the same request.
 
