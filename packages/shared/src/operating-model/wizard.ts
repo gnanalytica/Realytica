@@ -30,6 +30,7 @@ import {
   insertReportBlock,
   retuneReportBlock,
   patchAsset,
+  assignOwner,
   patchFindingSeverity,
   patchRecordStatus,
   recommendedDdTypes,
@@ -946,7 +947,8 @@ export function commitChatProposal(
     recordId = record.id;
   } else if (item.kind === 'patch_record') {
     const change = payload as unknown as RecordChange;
-    if (change.register === 'finding' && change.severity) recordId = patchFindingSeverity(project, change.recordId, change.severity, actor).id;
+    if (change.owner !== undefined && change.register !== 'milestone') recordId = changeOwner(project, change, actor);
+    else if (change.register === 'finding' && change.severity) recordId = patchFindingSeverity(project, change.recordId, change.severity, actor).id;
     else if (change.register === 'finding' && change.status) recordId = patchRecordStatus(project, project.findings, change.recordId, change.status as FindingRecord['status'], 'finding', actor).id;
     else if (change.register === 'action' && change.status) recordId = patchRecordStatus(project, project.actions, change.recordId, change.status as ActionRecord['status'], 'action', actor).id;
     else if (change.register === 'risk' && change.status) recordId = patchRecordStatus(project, project.risks, change.recordId, change.status as RiskRecord['status'], 'risk', actor).id;
@@ -1579,6 +1581,30 @@ export interface RecordChange {
   /** On a milestone: how far along it was, and the day that reading is of. */
   percent?: number;
   on?: string;
+  /** On a finding, an action or a risk: who it is given to, as a person is named on the row. */
+  owner?: string;
+  /** Who held it when the change was suggested; empty for nobody. Accepted only while that still stands. */
+  ownerWas?: string;
+}
+
+const sameOwner = (a: string | undefined, b: string | undefined): boolean => (a ?? '').trim().toLowerCase().replace(/\s+/g, ' ') === (b ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * Give a row to the person a change names, the way a person assigns it on
+ * the register (`assignOwner`). Refused where somebody else was given it
+ * since the change was suggested: accepting it then would undo their choice
+ * without anybody seeing it.
+ */
+function changeOwner(project: DdProject, change: RecordChange, actor: string): string {
+  const rows: Array<{ id: string; owner?: string }> = change.register === 'finding' ? project.findings : change.register === 'action' ? project.actions : project.risks;
+  const row = rows.find((held) => held.id === change.recordId);
+  if (!row) throw new Error(`That ${change.register} is no longer on the register.`);
+  if (change.ownerWas !== undefined && !sameOwner(row.owner, change.ownerWas)) {
+    throw new Error(`Somebody else was given this ${change.register} since. Set this aside, and assign it again if it is still wanted.`);
+  }
+  const owner = (change.owner ?? '').trim();
+  if (!owner) throw new Error('That change names nobody to give it to.');
+  return assignOwner(project, row.id, owner, actor).id;
 }
 
 /**
