@@ -174,9 +174,8 @@ export async function deliverOutbox(opts: { now?: Date; only?: ReadonlySet<strin
   const now = opts.now ?? new Date();
   const counts = { sent: 0, failed: 0, gaveUp: 0 };
   const due = (await readFc('fc-outbox')).events.filter((event) => event.status === 'pending' && (opts.only ? opts.only.has(event.eventId) : Date.parse(event.nextAttemptAt ?? event.createdAt) <= now.getTime()));
-  const ended = new Set<string>();
   for (const event of due) {
-    const link = ended.has(event.tenantId) ? undefined : await liveLinkOf(event.tenantId);
+    const link = await liveLinkOf(event.tenantId);
     let outcome: Pick<FcOutboxEvent, 'status' | 'lastStatus' | 'lastError'>;
     if (!link || !event.body) outcome = { status: 'gave_up', lastError: 'The firm is no longer linked to Field Companion.' };
     else {
@@ -189,8 +188,8 @@ export async function deliverOutbox(opts: { now?: Date; only?: ReadonlySet<strin
       }
       if (status >= 200 && status < 300) outcome = { status: 'sent', lastStatus: status };
       else if (status === 401) {
-        ended.add(event.tenantId);
-        await endLink(event.tenantId, 'field-companion', now);
+        // That link, and no other: the firm may have linked again since this was sent.
+        await endLink(event.tenantId, link.linkId, 'field-companion', now);
         outcome = { status: 'gave_up', lastStatus: status, lastError: 'Field Companion holds no such link any more.' };
       } else if (FC_FINAL.has(status)) outcome = { status: 'failed', lastStatus: status, lastError: `Field Companion refused it (${status}).` };
       else outcome = { status: event.attempts + 1 >= FC_EVENT_TRIES ? 'gave_up' : 'pending', ...(status ? { lastStatus: status } : {}), lastError: clip(error ?? `Field Companion answered ${status}.`) };

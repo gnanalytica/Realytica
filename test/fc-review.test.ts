@@ -47,6 +47,8 @@ const realFetch = globalThis.fetch;
 /** What the stub Field Companion was sent, and what it answers next, by route, in turn; 200 once they run out. */
 const sent: Array<{ path: string; raw: string; headers: Record<string, string> }> = [];
 const answers = new Map<string, number[]>();
+/** Run as a call reaches the stub, before it answers: what happens elsewhere while the call is in flight. */
+let inFlight: ((route: string) => Promise<void>) | undefined;
 let links = 0;
 
 async function call(method: string, route: string, opts: { token?: string; body?: unknown } = {}): Promise<{ status: number; body: any }> {
@@ -123,6 +125,7 @@ before(async () => {
         links += 1;
         return new Response(JSON.stringify({ linkId: `lnk-review-${links}`, orgName: 'Firm on Field Companion', secret: SECRET }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
+      if (inFlight) await inFlight(route);
       const status = answers.get(route)?.shift() ?? 200;
       if (status === 0) throw new TypeError('fetch failed');
       return new Response('{}', { status });
@@ -293,5 +296,34 @@ describe('RLSEC-4: the member list', () => {
       assert.ok(members.length > 1, 'the roster is still theirs to read');
       assert.deepEqual(members.filter((m) => m.phone).map((m) => [m.email, m.phone]), [[own, phone]]);
     }
+  });
+});
+
+describe('RLSEC-6: a 401 about a link that has ended', () => {
+  it('ends that link only, never the one the firm made since', async () => {
+    const { pushSync } = await import('../apps/api/src/fc/sync');
+    const { changeFc, liveLinkOf } = await import('../apps/api/src/fc/documents');
+    const old = (await liveLinkOf(tenantId))!;
+    // While the snapshot is on its way, the firm unlinks and links again; Field Companion then answers 401 for the old link.
+    inFlight = async (route) => {
+      if (route !== 'sync') return;
+      inFlight = undefined;
+      await changeFc('fc-links', (held) => {
+        const live = held.links.find((row) => row.linkId === old.linkId)!;
+        live.endedAt = new Date().toISOString();
+        live.endedBy = 'asha@firm.example';
+        held.links.push({ ...old, linkId: 'lnk-review-relinked', linkedAt: new Date().toISOString(), endedAt: undefined, endedBy: undefined });
+      });
+    };
+    answers.set('sync', [401]);
+    try {
+      assert.equal(await pushSync(tenantId, { force: true }), 'ended');
+    } finally {
+      inFlight = undefined;
+      answers.delete('sync');
+    }
+    assert.equal((await liveLinkOf(tenantId))?.linkId, 'lnk-review-relinked', 'the new link stands');
+    linkId = 'lnk-review-relinked';
+    assert.equal((await fc('me', { ref: asha, phone: ASHA })).status, 200);
   });
 });

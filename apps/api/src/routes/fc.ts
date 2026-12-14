@@ -433,7 +433,7 @@ fcRouter.post('/unlink', (req, res, next) => {
     return;
   }
   const link = linkOf(req);
-  endLink(link.tenantId, 'field-companion').then(() => res.json({}), next);
+  endLink(link.tenantId, link.linkId, 'field-companion').then(() => res.json({}), next);
 });
 
 fcRouter.use((_req, res) => notFound(res));

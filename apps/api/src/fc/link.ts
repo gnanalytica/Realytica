@@ -148,6 +148,6 @@ export async function unlinkFirm(tenantId: string, by: string, now = new Date())
   } catch {
     told = false;
   }
-  await endLink(tenantId, by, now);
+  await endLink(tenantId, live.linkId, by, now);
   return { ended: true, told };
 }
