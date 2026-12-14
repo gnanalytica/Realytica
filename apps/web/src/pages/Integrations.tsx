@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useState } from 'react';
-import { Copy, KeyRound, Plus, Send, Webhook } from 'lucide-react';
+import { Copy, KeyRound, Link2, Plus, RefreshCw, Send, Smartphone, Webhook } from 'lucide-react';
 import {
   API_KEY_SCOPES,
   API_KEY_SCOPE_LABEL,
@@ -74,6 +74,129 @@ function keyState(key: ApiKeyShown): { label: string; tone: Tone } | null {
   if (key.revokedAt) return { label: 'Revoked', tone: 'neutral' };
   if (key.expiresAt && Date.parse(key.expiresAt) <= Date.now()) return { label: 'Expired', tone: 'warning' };
   return null;
+}
+
+/** What Field Companion may do for the firm's people once linked, as the card says it. */
+const FC_READS = 'Each person’s projects and work, project status, milestones, cost from issued Cost Reports, papers owed, the registers, and what waits for them to accept, all within what that person may see.';
+const FC_DOES = 'People send site entries, photographs, rows for the registers and values. These wait as suggestions; only a lead or signer of the department accepts them, from WhatsApp or here.';
+
+/**
+ * The firm's link to Field Companion: made with a code Field Companion
+ * shows, one at a time. It reads the firm's people by their phone, so only
+ * people with a phone on their membership or grant are reached.
+ */
+function FieldCompanionCard() {
+  const { data, error, refresh } = useAsync(() => integrationsApi.fieldCompanion(), []);
+  const toast = useToast();
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function run(fn: () => Promise<string>) {
+    setBusy(true);
+    try {
+      toast(await fn(), 'good');
+      await refresh();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'That did not go through', 'critical');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const link = data?.link;
+  const missing = data?.missing ?? [];
+  return (
+    <Card>
+      <CardHeader
+        icon={<Smartphone />}
+        title="Field Companion"
+        subtitle={link?.linked ? `Linked to ${link.orgName}` : 'Not linked'}
+        action={link?.linked ? <Badge tone={link.lastSyncAt && !link.lastSyncOk ? 'warning' : 'good'}>{link.lastSyncAt && !link.lastSyncOk ? 'Last send failed' : 'Linked'}</Badge> : null}
+      />
+      <CardBody>
+        {error ? <Callout tone="critical" title="Could not load the link">{error}</Callout> : null}
+        <div className="space-y-1.5 text-[13px] text-ink-secondary">
+          <p><span className="font-medium text-ink">It reads:</span> {FC_READS}</p>
+          <p><span className="font-medium text-ink">It does:</span> {FC_DOES}</p>
+          <p className="text-[12px] text-ink-muted">Only people with a phone set on their membership or grant are reached. Its answers are read from the record, never written by a model.</p>
+        </div>
+        {missing.length ? (
+          <div className="mt-3">
+            <Callout tone="warning" title="Field Companion is not set up on this deployment">
+              {missing.join(' ')}
+            </Callout>
+          </div>
+        ) : null}
+        {link?.linked ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[12px] text-ink-muted">
+              Linked {link.linkedAt ? formatWhen(link.linkedAt) : ''}
+              {link.linkedBy ? ` by ${link.linkedBy}` : ''}
+              {' · '}
+              {link.lastSyncAt ? `projects and people last sent ${formatWhen(link.lastSyncAt)}` : 'projects and people not sent yet'}
+              {link.lastSyncError ? ` · ${link.lastSyncError}` : ''}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                icon={<RefreshCw size={13} />}
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const done = await integrationsApi.resyncFieldCompanion();
+                    return done.outcome === 'sent' ? 'Projects and people sent' : done.outcome === 'failed' ? 'Field Companion did not take them. Try again later.' : 'Nothing to send';
+                  })
+                }
+              >
+                Send again
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (!confirm('Unlink Field Companion? Your people stop reaching Realytica on WhatsApp at once.')) return;
+                  void run(async () => {
+                    const done = await integrationsApi.unlinkFieldCompanion();
+                    return done.told ? 'Unlinked' : 'Unlinked here. Field Companion could not be told; it is refused from now on.';
+                  });
+                }}
+              >
+                Unlink
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-3">
+            {link?.ended ? (
+              <p className="mb-2 text-[12px] text-ink-muted">
+                The link to {link.ended.orgName} ended {formatWhen(link.ended.at)}
+                {link.ended.by === 'field-companion' ? ', from Field Companion' : ` by ${link.ended.by}`}.
+              </p>
+            ) : null}
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Code from Field Companion" className="min-w-[12rem]">
+                <Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="RL-XXXX-XXXX" maxLength={20} className="font-mono" />
+              </Field>
+              <Button
+                icon={<Link2 size={14} />}
+                disabled={busy || !code.trim() || missing.length > 0}
+                onClick={() =>
+                  void run(async () => {
+                    const made = await integrationsApi.linkFieldCompanion(code.trim());
+                    setCode('');
+                    return `Linked to ${made.link.orgName}`;
+                  })
+                }
+              >
+                Link
+              </Button>
+            </div>
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
 }
 
 export default function Integrations() {
@@ -259,6 +382,8 @@ export default function Integrations() {
               </div>
             ) : null}
           </Card>
+
+          <FieldCompanionCard />
 
           <Card>
             <CardHeader title="Recent deliveries" subtitle={`${data.deliveries.length} shown`} />
