@@ -200,6 +200,7 @@ import {
 import { decidesFor, viewFor } from '../auth/access';
 import { needs, principalOf } from '../auth/middleware';
 import { store } from '../store';
+import { membershipIdFor } from '../auth/membership-id';
 import { storageAdapter } from '../storage';
 import { documentKey } from '../storage/types';
 import { graphAdapter } from '../graph';
@@ -316,7 +317,7 @@ projectWorkspaceRouter.put<Params & { email: string }>('/team/:email', needs('ad
     const memberships = (store.data.memberships ??= []);
     let membership = memberships.find((m) => m.tenantId === me.tenantId && sameEmail(m.email, email));
     if (!membership) {
-      membership = { tenantId: me.tenantId, email, role: 'collaborator', invitedBy: me.email, createdAt: new Date().toISOString(), ...(parsed.data.name ? { name: parsed.data.name } : {}) };
+      membership = { id: membershipIdFor(me.tenantId, email), tenantId: me.tenantId, email, role: 'collaborator', invitedBy: me.email, createdAt: new Date().toISOString(), ...(parsed.data.name ? { name: parsed.data.name } : {}) };
       memberships.push(membership);
     }
     if (membership.role === 'collaborator') {

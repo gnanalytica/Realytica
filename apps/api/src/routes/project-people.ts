@@ -14,6 +14,7 @@ import {
 } from '@realytica/shared';
 import { randomUUID } from 'node:crypto';
 import { store } from '../store';
+import { membershipIdFor } from '../auth/membership-id';
 import { needs, principalOf } from '../auth/middleware';
 import { phoneFor, setPersonPhone } from './members';
 import { notePhoneChange, type PhoneChange } from '../phone-change';
@@ -121,6 +122,7 @@ projectPeopleRouter.post('/', needs('admin'), async (req, res) => {
   if (!existing) {
     store.data.memberships ??= [];
     store.data.memberships.push({
+      id: membershipIdFor(me.tenantId, email),
       tenantId: me.tenantId,
       email: email.trim(),
       role: 'collaborator',
