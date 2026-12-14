@@ -13,6 +13,7 @@ import {
   type ProjectAccess,
   type ProjectGrant,
   type ProjectView,
+  soleFirm,
 } from '@realytica/shared';
 import { store } from '../store';
 import { principalOf } from './middleware';
@@ -54,8 +55,8 @@ export type Access =
 
 export function accessTo(req: Request, project: DdProject): Access {
   const me = principalOf(req);
-  const bootstrap = store.data.tenants?.[0]?.id;
-  if ((project.tenantId ?? bootstrap) !== me.tenantId) return { ok: false };
+  const sole = soleFirm(store.data.tenants);
+  if ((project.tenantId ?? sole) !== me.tenantId) return { ok: false };
 
   if (reachesEveryProject(me.role)) return { ok: true, access: { kind: 'full' } };
 

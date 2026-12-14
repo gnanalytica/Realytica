@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { acrossProjects, departmentAnalytics, peopleAnalytics, readsAnalytics, type AnalyticsMember, type DdProject } from '@realytica/shared';
+import { acrossProjects, departmentAnalytics, peopleAnalytics, readsAnalytics, type AnalyticsMember, type DdProject, soleFirm } from '@realytica/shared';
 import { store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
 import { projectFor } from '../auth/access';
@@ -26,8 +26,8 @@ analyticsRouter.use(needs('read'), (req, res, next) => {
 });
 
 function firmProjects(tenantId: string): DdProject[] {
-  const bootstrap = store.data.tenants?.[0]?.id;
-  return (store.data.projects ?? []).filter((p) => (p.tenantId ?? bootstrap) === tenantId);
+  const sole = soleFirm(store.data.tenants);
+  return (store.data.projects ?? []).filter((p) => (p.tenantId ?? sole) === tenantId);
 }
 
 analyticsRouter.get('/portfolio', (req, res) => {

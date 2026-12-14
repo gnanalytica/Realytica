@@ -62,6 +62,7 @@ import {
   RULE_CLAUSE_MOST,
   checkRuleRow,
   ruleRowsListed,
+  soleFirm,
 } from '@realytica/shared';
 import { lawWatchModelSetUp } from '@realytica/agents';
 import { installLawRuleRows } from '../firm-fields';
@@ -131,8 +132,8 @@ function reviewer(req: Request): LawReviewer {
 }
 
 function firmProjects(tenantId: string): DdProject[] {
-  const bootstrap = store.data.tenants?.[0]?.id;
-  return (store.data.projects ?? []).filter((project) => (project.tenantId ?? bootstrap) === tenantId);
+  const sole = soleFirm(store.data.tenants);
+  return (store.data.projects ?? []).filter((project) => (project.tenantId ?? sole) === tenantId);
 }
 
 /** The watch as one person is shown it. */

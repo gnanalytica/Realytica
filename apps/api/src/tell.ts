@@ -25,7 +25,7 @@
  */
 
 import { readEnv } from '@realytica/agents';
-import { gatherTell, projectView, reachesEveryProject, takeTellDue, tellEvents, tellMessage, tellSaid, untakeTell, type DdProject, type TellLine, type TellPerson } from '@realytica/shared';
+import { gatherTell, projectView, reachesEveryProject, takeTellDue, tellEvents, tellMessage, tellSaid, untakeTell, type DdProject, type TellLine, type TellPerson, soleFirm } from '@realytica/shared';
 import { liveGrant } from './auth/access';
 import { storageAdapter } from './storage';
 import { store } from './store';
@@ -34,7 +34,7 @@ const SEND_TIMEOUT_MS = 6_000;
 
 /** Everybody who could be told of something on this project, each with what they may read of it. */
 export function tellPeople(project: DdProject): TellPerson[] {
-  const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id;
+  const tenantId = project.tenantId ?? soleFirm(store.data.tenants);
   const people: TellPerson[] = [];
   for (const member of (store.data.memberships ?? []).filter((held) => held.tenantId === tenantId)) {
     const base = { email: member.email, ...(member.name ? { name: member.name } : {}), workspaceRole: member.role };

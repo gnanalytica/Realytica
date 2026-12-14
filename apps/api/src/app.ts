@@ -36,6 +36,7 @@ import { reportOperators } from './auth/operator';
 import { initCredentialSealing } from './flows/credentials';
 import { automationsEnabled } from './flows/enabled';
 import { membersRouter } from './routes/members';
+import { operatorRouter } from './routes/operator';
 import { deviceClaimRouter, devicesRouter } from './routes/devices';
 import { cronRouter } from './routes/cron';
 import { connectorRouter } from './routes/connector';
@@ -218,6 +219,8 @@ if (automationsEnabled()) {
   app.use('/api/flows', flowsRouter);
 }
 app.use('/api/members', membersRouter);
+// The firms on the deployment, for whoever runs it (`REALYTICA_OPERATORS`).
+app.use('/api/operator', operatorRouter);
 app.use('/api/report-settings', reportSettingsRouter);
 app.use('/api/devices', devicesRouter);
 

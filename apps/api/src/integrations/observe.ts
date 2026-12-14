@@ -14,7 +14,7 @@
  * after the reply and never fails the save behind it.
  */
 
-import { integrationEventsOf, type DdProject } from '@realytica/shared';
+import { integrationEventsOf, type DdProject, soleFirm } from '@realytica/shared';
 import { store } from '../store';
 import { readIntegrations } from './documents';
 import { sendEvents, type WebhookSend } from './webhooks';
@@ -46,9 +46,9 @@ export async function observeSaved(projects: readonly DdProject[], now = new Dat
     const heard = await listeners(now.getTime());
     if (!heard.size) return 0;
     const since = new Date(now.getTime() - LOOK_BACK_MS).toISOString();
-    const bootstrap = store.data.tenants?.[0]?.id;
+    const sole = soleFirm(store.data.tenants);
     for (const project of projects) {
-      const tenantId = project.tenantId ?? bootstrap;
+      const tenantId = project.tenantId ?? sole;
       if (!tenantId || !heard.has(tenantId)) continue;
       const about = { id: project.id, reference: project.reference, name: project.name };
       const events = integrationEventsOf(project, since).map((event) => ({

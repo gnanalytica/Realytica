@@ -309,6 +309,26 @@ Two things reach past a workspace and are therefore not any admin's:
   says who it is. Refusing an edit is recoverable; letting one firm rewrite
   another's agents is not.
 
+- **Adding a firm** (`/api/operator/firms`) is for an address named in
+  `REALYTICA_OPERATORS` and nobody else; the sole-owner rule above does not
+  reach it. The first sign-in on an empty deployment makes the first firm;
+  every other firm is made here, with its first owner invited by email:
+
+  ```bash
+  curl -X POST https://realytica.yourfirm.in/api/operator/firms \
+    -H "authorization: Bearer <an operator's Google ID token>" \
+    -H 'content-type: application/json' \
+    -d '{"name":"Second Firm","ownerEmail":"owner@secondfirm.in"}'
+  ```
+
+  `GET /api/operator/firms` lists the firms with how many people and projects
+  each has. Anybody else gets a 404. The owner signs in with the invited
+  address and lands in the new firm, which starts empty. An address already in
+  a firm is refused: sign-in finds a person by address across every firm, so a
+  second membership would never be reached. Before the second firm is made,
+  every project written before tenancy (one that names no firm) is given the
+  first firm; from then on a record that names no firm is nobody's.
+
 Agent memory is cross-project by design and workspace-scoped by enforcement: a
 fact learned on one firm's file is never recalled into another firm's prompt.
 

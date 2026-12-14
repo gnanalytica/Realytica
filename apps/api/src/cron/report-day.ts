@@ -27,7 +27,7 @@
  */
 
 import { readEnv } from '@realytica/agents';
-import { noteReportsTold, prepareReportsDue, reachesEveryProject, reportPeriodDue, reportsReadySaid, sameEmail, type DdProject, type PreparedReport } from '@realytica/shared';
+import { noteReportsTold, prepareReportsDue, reachesEveryProject, reportPeriodDue, reportsReadySaid, sameEmail, type DdProject, type PreparedReport, soleFirm } from '@realytica/shared';
 import { store } from '../store';
 
 const SEND_TIMEOUT_MS = 6_000;
@@ -101,7 +101,7 @@ export async function tellReportsReady(project: DdProject, lines: readonly Prepa
 
 /** Of some addresses, the ones that are the firm's own people on a project's workspace. Somebody working from a grant is never told. */
 export function firmPeopleAmong(project: DdProject, emails: readonly string[]): string[] {
-  const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id;
+  const tenantId = project.tenantId ?? soleFirm(store.data.tenants);
   const own = (store.data.memberships ?? []).filter((member) => member.tenantId === tenantId && reachesEveryProject(member.role));
   return emails.filter((email) => own.some((member) => sameEmail(member.email, email)));
 }

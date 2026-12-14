@@ -4,6 +4,7 @@ import {
   reachesEveryProject,
   sortWork,
   type WorkItem,
+  soleFirm,
 } from '@realytica/shared';
 import { store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
@@ -27,8 +28,8 @@ export const workRouter = Router();
 
 workRouter.get('/', needs('read'), (req, res) => {
   const me = principalOf(req);
-  const bootstrap = store.data.tenants?.[0]?.id;
-  const mine = (store.data.projects ?? []).filter((p) => (p.tenantId ?? bootstrap) === me.tenantId);
+  const sole = soleFirm(store.data.tenants);
+  const mine = (store.data.projects ?? []).filter((p) => (p.tenantId ?? sole) === me.tenantId);
 
   // A collaborator's list is the projects they hold a live grant on. Same rule
   // as the project list, and for the same reason: a project they cannot open

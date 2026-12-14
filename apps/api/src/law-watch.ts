@@ -54,6 +54,7 @@ import {
   type LawChange,
   type LawSource,
   type LawWatchState,
+  soleFirm,
 } from '@realytica/shared';
 import { lawWatchModelSetUp, proposeLawChangeByModel, readEnv } from '@realytica/agents';
 import { assertReachable } from './flows/outbound';
@@ -287,8 +288,8 @@ export async function lookAtLawSource(tenantId: string, state: LawWatchState, so
   await storageAdapter.putDocument(folder(tenantId), beforeKey(change.id), Buffer.from(before), 'text/plain');
   await storageAdapter.putDocument(folder(tenantId), afterKey(change.id), Buffer.from(text), 'text/plain');
   if (deps.propose) {
-    const bootstrap = store.data.tenants?.[0]?.id;
-    const projects = (store.data.projects ?? []).filter((project) => (project.tenantId ?? bootstrap) === tenantId && lawBearsOn(source, project));
+    const sole = soleFirm(store.data.tenants);
+    const projects = (store.data.projects ?? []).filter((project) => (project.tenantId ?? sole) === tenantId && lawBearsOn(source, project));
     // The lists a model picks what is affected from. The same lists hold its answer to what exists.
     // Any field of the departments it is for can be named: the changed lines choose which are listed. The rows are the firm's table, its own verified rows among them.
     const lists = lawLists({ ...source, about: [...diff.added, ...diff.removed] }, at.slice(0, 10), undefined, firmRuleRows(state.offeredRows) ?? RULE_ROWS);

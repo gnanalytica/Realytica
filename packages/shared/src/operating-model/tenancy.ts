@@ -212,3 +212,21 @@ export function wouldOrphanWorkspace(
   const owners = memberships.filter((m) => m.tenantId === tenantId && m.role === 'owner');
   return owners.length <= 1;
 }
+
+/**
+ * The firm of a deployment that has exactly one, or nothing.
+ *
+ * A project, a fact or a model call written before tenancy names no firm.
+ * On a deployment with one firm it is that firm's. Once a second firm is
+ * added there is no firm it can be given by position, so it is nobody's: a
+ * second firm is created only after every project that names no firm has
+ * been given the first one (`routes/operator.ts`).
+ */
+export function soleFirm(tenants: readonly Tenant[] | undefined): string | undefined {
+  return tenants?.length === 1 ? tenants[0]!.id : undefined;
+}
+
+/** The firm a project belongs to: its own, or the deployment's only one; see `soleFirm`. */
+export function firmOf(project: { tenantId?: string }, tenants: readonly Tenant[] | undefined): string | undefined {
+  return project.tenantId ?? soleFirm(tenants);
+}

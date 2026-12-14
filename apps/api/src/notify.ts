@@ -20,7 +20,7 @@
  */
 
 import { readEnv } from '@realytica/agents';
-import { departmentRole, projectView, reachesEveryProject, sameEmail, type DdProject, type DepartmentKey, type ProjectAlert } from '@realytica/shared';
+import { departmentRole, projectView, reachesEveryProject, sameEmail, type DdProject, type DepartmentKey, type ProjectAlert, soleFirm } from '@realytica/shared';
 import { liveGrant } from './auth/access';
 import { store } from './store';
 
@@ -34,7 +34,7 @@ export function worthSending(alert: ProjectAlert): boolean {
 
 /** Who an alert is for: the department's lead and signer, as the project and the workspace say. */
 export function alertRecipients(project: DdProject, department: DepartmentKey): string[] {
-  const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id;
+  const tenantId = project.tenantId ?? soleFirm(store.data.tenants);
   const members = (store.data.memberships ?? []).filter((m) => m.tenantId === tenantId);
   const emails = new Set<string>();
   for (const m of members) {
@@ -57,7 +57,7 @@ export function alertRecipients(project: DdProject, department: DepartmentKey): 
  * this way either. Anybody else, of none.
  */
 export function mayHear(project: DdProject, alert: ProjectAlert, email: string): boolean {
-  const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id;
+  const tenantId = project.tenantId ?? soleFirm(store.data.tenants);
   const member = (store.data.memberships ?? []).find((held) => held.tenantId === tenantId && sameEmail(held.email, email));
   if (member && reachesEveryProject(member.role)) return true;
   const grant = tenantId ? liveGrant(tenantId, project.id, email) : undefined;
@@ -79,7 +79,7 @@ export function mayHear(project: DdProject, alert: ProjectAlert, email: string):
 export function alertNamed(project: DdProject, alert: ProjectAlert): string[] {
   const names = alert.to;
   if (!names?.length) return [];
-  const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id;
+  const tenantId = project.tenantId ?? soleFirm(store.data.tenants);
   const told = new Map<string, boolean>();
   const mayBeTold = (email: string): boolean => {
     const key = email.toLowerCase();

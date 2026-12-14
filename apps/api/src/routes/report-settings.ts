@@ -14,7 +14,7 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
-import { can, isStatusSource, reportIsFrozen } from '@realytica/shared';
+import { can, isStatusSource, reportIsFrozen, soleFirm } from '@realytica/shared';
 import { needs, principalOf } from '../auth/middleware';
 import { store } from '../store';
 
@@ -45,9 +45,9 @@ reportSettingsRouter.put('/', needs('admin'), async (req, res) => {
     return;
   }
   delete tenant.reportWording;
-  const first = store.data.tenants?.[0]?.id;
+  const sole = soleFirm(store.data.tenants);
   for (const project of store.data.projects ?? []) {
-    if ((project.tenantId ?? first) !== tenant.id) continue;
+    if ((project.tenantId ?? sole) !== tenant.id) continue;
     for (const report of project.reports) {
       if (reportIsFrozen(report.status)) continue;
       for (const block of report.body.blocks ?? []) if (isStatusSource(block.source?.kind)) delete block.wording;

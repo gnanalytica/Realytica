@@ -189,6 +189,11 @@ membersRouter.patch('/', needs('owner'), async (req, res) => {
     res.status(400).json({ error: 'That is not a domain.' });
     return;
   }
+  // One firm per domain: sign-in takes a stranger into the first firm that opened it, and the second would wait for nobody.
+  if (domain && (store.data.tenants ?? []).some((other) => other.id !== tenant.id && (other.autoJoinDomain ?? '').toLowerCase() === domain)) {
+    res.status(409).json({ error: 'Another firm on this deployment already takes people from that domain.' });
+    return;
+  }
   if (domain) tenant.autoJoinDomain = domain;
   else delete tenant.autoJoinDomain;
   await store.save();

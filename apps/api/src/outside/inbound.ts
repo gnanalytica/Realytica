@@ -51,6 +51,7 @@ import {
   type ReplySkipped,
   type TrayItem,
   type TrayReason,
+  soleFirm,
 } from '@realytica/shared';
 import { grantsForProject } from '../auth/access';
 import { keepPageTexts } from '../documents/page-text';
@@ -248,7 +249,7 @@ async function fileOnRegister(project: DdProject, papers: readonly Taken[], sour
 /* Where a message goes                                                  */
 /* ==================================================================== */
 
-const tenantOf = (project: DdProject): string | undefined => project.tenantId ?? store.data.tenants?.[0]?.id;
+const tenantOf = (project: DdProject): string | undefined => project.tenantId ?? soleFirm(store.data.tenants);
 
 /** Whether a message is from where a request was sent, or from one of the firm's own people: who may answer it. Being a party to the project is not enough: one party is not let answer for another. */
 function sentTo(project: DdProject, to: string, message: InboundMessage): boolean {

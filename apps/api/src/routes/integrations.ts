@@ -43,6 +43,7 @@ import {
   type ApiKeyScope,
   type DdProject,
   type WebhookEventType,
+  soleFirm,
 } from '@realytica/shared';
 import { authenticate, needs, principalOf } from '../auth/middleware';
 import { sealingAvailable } from '../flows/secret-box';
@@ -146,8 +147,8 @@ const scope =
 
 /** The firm's projects this key reaches, each as one of the firm's own readers is handed it. */
 function reachable(key: ApiKeyRecord): DdProject[] {
-  const bootstrap = store.data.tenants?.[0]?.id;
-  return (store.data.projects ?? []).filter((project) => keyReaches(key, project, bootstrap)).map((project) => projectView(project, { kind: 'full' }).project);
+  const sole = soleFirm(store.data.tenants);
+  return (store.data.projects ?? []).filter((project) => keyReaches(key, project, sole)).map((project) => projectView(project, { kind: 'full' }).project);
 }
 
 v1.get('/projects', scope('projects:read'), (req, res) => {
@@ -289,8 +290,8 @@ const idSchema = z.string().regex(/^[a-z]{3}_[0-9a-f]{12}$/);
 const admin = Router();
 
 function firmProjects(tenantId: string): DdProject[] {
-  const bootstrap = store.data.tenants?.[0]?.id;
-  return (store.data.projects ?? []).filter((project) => (project.tenantId ?? bootstrap) === tenantId);
+  const sole = soleFirm(store.data.tenants);
+  return (store.data.projects ?? []).filter((project) => (project.tenantId ?? sole) === tenantId);
 }
 
 admin.get(

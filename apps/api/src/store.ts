@@ -10,7 +10,7 @@ import type {
   MemWatermark,
   Tenant,
 } from '@realytica/shared';
-import { deriveHealth, evaluateRevisits, migrateWorkspaceRole, syncAlerts, untakeTell, type ProjectAlert } from '@realytica/shared';
+import { deriveHealth, evaluateRevisits, migrateWorkspaceRole, soleFirm, syncAlerts, untakeTell, type ProjectAlert } from '@realytica/shared';
 import type { PromptStoreData } from '@realytica/agents';
 import { storageAdapter } from './storage';
 import { StorageConflict } from './storage/types';
@@ -1340,10 +1340,10 @@ export class Store {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const { syncMemory, sweepMemory, MEMORY_SWEEP_MS } = await import('./graph/mem/sync');
     const projects = this.data.projects ?? [];
-    const bootstrap = this.data.tenants?.[0]?.id ?? '';
+    const sole = soleFirm(this.data.tenants) ?? '';
     // Only a copy as stored: a change this instance has not written yet is not in the project store.
     const owed = projects.flatMap((project) =>
-      this.memoryOwed.has(project.id) && this.persistedAt.get(project.id) === project.updatedAt ? [{ project, tenantId: project.tenantId ?? bootstrap }] : [],
+      this.memoryOwed.has(project.id) && this.persistedAt.get(project.id) === project.updatedAt ? [{ project, tenantId: project.tenantId ?? sole }] : [],
     );
     const passed = await syncMemory({
       owed,

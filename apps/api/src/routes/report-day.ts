@@ -38,6 +38,7 @@ import {
   reportsWaiting,
   setReportDay,
   type DdProject,
+  soleFirm,
 } from '@realytica/shared';
 import { principalOf } from '../auth/middleware';
 import { workspaceOnly } from '../auth/project-guard';
@@ -74,7 +75,7 @@ function fail(res: Response, err: unknown): void {
 
 /** The firm's own people, to choose who is told from. */
 function firmPeople(project: DdProject): Array<{ email: string; name?: string }> {
-  const tenantId = project.tenantId ?? store.data.tenants?.[0]?.id;
+  const tenantId = project.tenantId ?? soleFirm(store.data.tenants);
   return (store.data.memberships ?? [])
     .filter((member) => member.tenantId === tenantId && reachesEveryProject(member.role))
     .map((member) => ({ email: member.email.toLowerCase(), ...(member.name ? { name: member.name } : {}) }));
