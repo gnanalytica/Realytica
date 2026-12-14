@@ -327,3 +327,18 @@ describe('RLSEC-6: a 401 about a link that has ended', () => {
     assert.equal((await fc('me', { ref: asha, phone: ASHA })).status, 200);
   });
 });
+
+describe('XR-11: a link code as a person types it', () => {
+  it('is read as Field Companion reads it', async () => {
+    const { linkCodeOf } = await import('../apps/api/src/fc/link');
+    assert.equal(linkCodeOf('RL-ABCD-EFGH'), 'RL-ABCD-EFGH');
+    assert.equal(linkCodeOf(' rl abcd efgh '), 'RL-ABCD-EFGH');
+    assert.equal(linkCodeOf('RLABCDEFGH'), 'RL-ABCD-EFGH', 'without dashes');
+    assert.equal(linkCodeOf('ABCDEFGH'), 'RL-ABCD-EFGH', 'without the prefix');
+    assert.equal(linkCodeOf('RL-OOOO-IIII'), 'RL-0000-1111', 'O read as 0, I as 1');
+    assert.equal(linkCodeOf('rl-ab1l-efgh'), 'RL-AB11-EFGH', 'L read as 1, after the prefix is off');
+    assert.equal(linkCodeOf('hello'), undefined);
+    assert.equal(linkCodeOf('RL-ABCD-EFGU'), undefined, 'U is no symbol');
+    assert.equal(linkCodeOf('RL-ABC'), undefined);
+  });
+});

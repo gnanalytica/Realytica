@@ -19,12 +19,22 @@ import { open, seal, sealingAvailable } from '../flows/secret-box';
 import { finishAfterReply } from '../runs/background';
 import { store } from '../store';
 
-/** `RL-` and two groups of four Crockford symbols. Case and spaces round it do not matter. */
+/** `RL-` and two groups of four Crockford symbols: the code as it is sent to Field Companion. */
 export const LINK_CODE = /^RL-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
 
+const SYMBOLS = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+
+/**
+ * A code as a person typed it, read the way Field Companion reads it: case,
+ * spaces and dashes do not matter, O is 0, and I and L are 1. The `RL`
+ * prefix is taken off only when eight symbols follow it. Sent on as
+ * `RL-XXXX-XXXX`.
+ */
 export function linkCodeOf(raw: string): string | undefined {
-  const code = raw.trim().toUpperCase();
-  return LINK_CODE.test(code) ? code : undefined;
+  let text = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (text.length === 10 && text.startsWith('RL')) text = text.slice(2);
+  text = text.replace(/O/g, '0').replace(/[IL]/g, '1');
+  return SYMBOLS.test(text) ? `RL-${text.slice(0, 4)}-${text.slice(4)}` : undefined;
 }
 
 /** What is missing on this deployment for a link to be made or used, in words, by setting name. */
