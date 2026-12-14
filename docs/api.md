@@ -218,7 +218,7 @@ Under `/outside`. The firm's own people: collaborators get 404, writes need the 
 | Method | Path | |
 |---|---|---|
 | GET | `/outside/status` | `{ email: { send, receive, missing } }`: whether email is set up |
-| POST | `/outside/projects/:projectId/requests/:requestId/send` | `{ channel?: 'email', to }`, `to` an email address. Any other channel, WhatsApp included, is 400: WhatsApp is Field Companion's. 409 naming the missing setting where email is not set up |
+| POST | `/outside/projects/:projectId/requests/:requestId/send` | `{ channel?: 'email', to }`, `to` an email address. Any other channel, WhatsApp included, is 400: WhatsApp is Field Companion's. 409 naming the missing setting where email is not set up. `502` where the email service refused it: not sent, nothing recorded. `502 { maybeSent: true, project }` where it gave no answer (no answer in time, or the connection dropped): it may have gone, so it is recorded as sent and its reply is placed; check with the party before sending again |
 | POST | `/outside/projects/:projectId/requests/:requestId/replies/:replyId/confirm`, `…/set-aside` | A person confirms a reply, or sets it aside. Nothing is marked received before |
 | GET | `/outside/tray`, `/outside/tray/:itemId/papers/:attachmentId` | Mail that named no open request, or came from anywhere but the address the request was sent to or a member of the firm, or by email from a sender whose domain did not pass DMARC. At most 500 items for a firm and 20 from one sender |
 | POST | `/outside/tray/:itemId/file`, `/outside/tray/:itemId/discard` | `{ projectId, requestId? }` files it to a project; or discard |

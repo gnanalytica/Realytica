@@ -108,6 +108,8 @@ let emailsSent: Array<Record<string, unknown>> = [];
 let downloads: string[] = [];
 let strays: string[] = [];
 let resendDown = false;
+/** The mail leaves, and then no answer comes back: no answer in time, or the connection drops. */
+let resendDrops: 'abort' | 'network' | undefined;
 /** Run while a paper is being downloaded: what another instance does meanwhile. */
 let whileDownloading: ((url: string) => Promise<void>) | undefined;
 
@@ -119,6 +121,8 @@ async function outside(url: string, init?: RequestInit): Promise<Response> {
     if (init?.method === 'POST' && at.pathname === '/emails') {
       if (resendDown) return jsonOf({ message: 'down' }, 500);
       emailsSent.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      if (resendDrops === 'abort') throw new DOMException('This operation was aborted', 'AbortError');
+      if (resendDrops === 'network') throw new TypeError('fetch failed');
       return jsonOf({ id: `sent-${emailsSent.length}` });
     }
     const received = /^\/emails\/receiving\/([^/]+)(\/attachments)?$/.exec(at.pathname);
@@ -729,4 +733,38 @@ describe('what a forger, another party and a flood cannot do', () => {
     assert.deepEqual([again.status, again.body.outcome], [200, 'tray'], 'the same mail, sent again, is taken');
     assert.ok((await tray()).some((held) => held.text === 'Sent when the tray was full'));
   });
+});
+
+describe('a request the mail service gave no answer for', () => {
+  for (const drop of ['abort', 'network'] as const) {
+    it(`keeps the reference, and records the send, when the mail service gives no answer (${drop}), so the reply is placed (RLDI-4)`, async () => {
+      const { store } = await import('../apps/api/src/store');
+      const { referenceTarget } = await import('../apps/api/src/outside/config');
+      const party = `${drop}@consultants.example`;
+      const request = addRequest(await stored(), { title: `Drainage layout (${drop})`, recipient: 'Drainage consultant' }, 'dev@builders.example');
+      await store.save();
+      const mailed = emailsSent.length;
+      resendDrops = drop;
+      let answer: { status: number; body: any };
+      try {
+        answer = await call('POST', `${at(request)}/send`, { token: owner(), body: { channel: 'email', to: party } });
+      } finally {
+        resendDrops = undefined;
+      }
+      assert.equal(answer.status, 502, JSON.stringify(answer.body));
+      assert.equal(answer.body.maybeSent, true);
+      assert.match(answer.body.error, /may have been sent/);
+      assert.equal(emailsSent.length, mailed + 1);
+      const held = await requestNow(request.id);
+      assert.equal(held.dispatches?.length, 1, 'recorded, in case it went');
+      const reference = held.dispatches![0]!.reference;
+      assert.equal(emailsSent.at(-1)!.reply_to, `reply-${reference}@in.builders.example`);
+      assert.ok(await referenceTarget(reference), 'the reference is kept');
+
+      mails.set(`mail-${drop}`, { text: 'The layout is attached.', files: [{ filename: 'Drainage layout.pdf', content_type: 'application/pdf', bytes: Buffer.from('%PDF-1.4 drainage') }] });
+      const reply = await emailArrives(`mail-${drop}`, { from: party, to: [replyTo(held)] });
+      assert.equal(reply.status, 200, JSON.stringify(reply.body));
+      assert.equal(reply.body.outcome, 'reply', 'placed on the request, not left in the tray');
+    });
+  }
 });
