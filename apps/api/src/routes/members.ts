@@ -13,6 +13,7 @@ import {
 import { store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
 import { isOperator } from '../auth/operator';
+import { membershipIdFor } from '../auth/membership-id';
 
 /**
  * Who is in this workspace, and what they may do.
@@ -124,6 +125,7 @@ membersRouter.post('/', needs('admin'), async (req, res) => {
   }
 
   const membership: Membership = {
+    id: membershipIdFor(me.tenantId, parsed.data.email),
     tenantId: me.tenantId,
     email: parsed.data.email.trim(),
     ...(phone.phone ? { phone: phone.phone } : {}),

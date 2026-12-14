@@ -20,6 +20,7 @@ import type { GraphSettlement, GraphSyncRun, OwedGraph } from './graph/sync';
 import type { MemoryLooks } from './graph/mem/sync';
 import type { GraphSyncRefused } from './graph/types';
 import { finishAfterReply } from './runs/background';
+import { membershipIdOf } from './auth/membership-id';
 
 /**
  * The in-memory case store, durably backed by whichever `StorageAdapter` is
@@ -223,7 +224,8 @@ function normalizeStoreData(loaded: StoreData | null): StoreData {
           // wherever it is read, so there is one place that knows the old
           // names. An unrecognised one becomes a collaborator, which reaches
           // nothing — authorisation data must not fall back to permissive.
-          .map((m) => withPhoneHeld({ ...m, role: migrateWorkspaceRole(m.role as string) }))
+          // Every row has its id, the same one on every instance (`membership-id.ts`).
+          .map((m) => withPhoneHeld({ ...m, id: membershipIdOf(m), role: migrateWorkspaceRole(m.role as string) }))
       : undefined,
     grants: Array.isArray(loaded.grants)
       ? loaded.grants

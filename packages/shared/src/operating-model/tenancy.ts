@@ -124,6 +124,13 @@ export function can(role: WorkspaceRole, capability: Capability): boolean {
 
 /** A person's standing in one workspace. */
 export interface Membership {
+  /**
+   * The membership's own id (`mem_…`), what another system names this person
+   * by (Field Companion's `m:<id>`). Worked out from the firm and the address
+   * it was written against, so every instance gives a row the same one, and
+   * kept once written.
+   */
+  id?: string;
   tenantId: string;
   /**
    * The identity provider's stable subject claim.
@@ -157,6 +164,13 @@ export interface Principal {
   name?: string;
   tenantId: string;
   role: WorkspaceRole;
+  /**
+   * How the person reached Realytica, where it was not by signing in: `fc`
+   * is Field Companion asking on their behalf, by the reference it holds for
+   * them (`ref`). Rechecked on every call; never read from a request body.
+   */
+  via?: 'fc';
+  ref?: string;
 }
 
 /**

@@ -6,6 +6,7 @@ import {
   type Tenant,
 } from '@realytica/shared';
 import type { AuthSettings } from './config';
+import { membershipIdFor } from './membership-id';
 import type { VerifiedToken } from './verify';
 
 /**
@@ -116,6 +117,7 @@ export function resolvePrincipal(
       createdAt: nowIso(),
     };
     const membership: Membership = {
+      id: membershipIdFor(tenant.id, token.email),
       tenantId: tenant.id,
       subject: token.subject,
       email: token.email,
@@ -149,6 +151,7 @@ export function resolvePrincipal(
     : undefined;
   if (open) {
     const membership: Membership = {
+      id: membershipIdFor(open.id, token.email),
       tenantId: open.id,
       subject: token.subject,
       email: token.email,

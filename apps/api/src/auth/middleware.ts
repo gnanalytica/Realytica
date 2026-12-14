@@ -3,6 +3,7 @@ import { can, type Capability, type Membership, type Principal, type Tenant } fr
 import { store } from '../store';
 import { withPrincipal } from './current';
 import { readAuthSettings, type AuthSettings } from './config';
+import { membershipIdFor } from './membership-id';
 import { resolvePrincipal } from './principal';
 import { TokenRejected, verifyIdToken } from './verify';
 import { DEVICE_TOKEN_PREFIX, deviceForToken, devicePrincipal, touchDevice, type DeviceRecord } from '../devices';
@@ -80,6 +81,7 @@ function localPrincipal(): { principal: Principal; changed: boolean } {
       ws.tenants.push(tenant);
     }
     membership = {
+      id: membershipIdFor(tenant.id, local.email),
       tenantId: tenant.id,
       subject: local.subject,
       email: local.email,

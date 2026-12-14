@@ -5,6 +5,7 @@ import { sameEmail, soleFirm, type Membership, type Tenant } from '@realytica/sh
 import { store } from '../store';
 import { principalOf } from '../auth/middleware';
 import { isNamedOperator } from '../auth/operator';
+import { membershipIdFor } from '../auth/membership-id';
 
 /**
  * The firms on this deployment, for whoever runs it.
@@ -90,7 +91,7 @@ operatorRouter.post('/firms', async (req, res) => {
 
   const at = new Date().toISOString();
   const tenant: Tenant = { id: `tnt_${randomUUID().replace(/-/g, '').slice(0, 20)}`, name, createdAt: at };
-  const owner: Membership = { tenantId: tenant.id, email: ownerEmail, role: 'owner', invitedBy: me.email, createdAt: at };
+  const owner: Membership = { id: membershipIdFor(tenant.id, ownerEmail), tenantId: tenant.id, email: ownerEmail, role: 'owner', invitedBy: me.email, createdAt: at };
   tenants.push(tenant);
   memberships.push(owner);
   await store.save();
