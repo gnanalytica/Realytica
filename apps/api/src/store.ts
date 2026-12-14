@@ -1073,21 +1073,31 @@ export class Store {
       // This very copy is on its way already, by a save that overlaps this one: that save writes it and answers for it.
       // It began after this one took what was due, so its copy carries that: what this save took is sent once that
       // write lands, and given back if it does not.
+      // This save answers for it too, so it waits for that write: a copy that did not land is this save's unwritten
+      // project as much as that one's, and a caller told it was written would be told wrong.
       if (this.outCopy.get(project.id) === project.updatedAt) {
         const due = told.get(project.id);
-        const landing = this.writing.get(project.id);
+        const copy = project.updatedAt;
         const began = generation.get(project.id) ?? 0;
-        if (due) {
-          finishAfterReply(
-            (async () => {
-              await landing;
-              // Written, and not put back to the stored copy meanwhile: a write that lost to another instance's leaves the
-              // held copy as stored, which looks written and carries none of what was taken.
-              if (this.persistedAt.get(project.id) === project.updatedAt && (this.replaced.get(project.id) ?? 0) === began) await tell!.sendAfterSave(project, due);
-              else untakeTell(project, due.flatMap((message) => message.ids));
-            })(),
-          );
+        await this.writing.get(project.id);
+        // Off the list meanwhile: being removed, and not written back, as above.
+        if (!(this.data.projects ?? []).includes(project)) {
+          if (due) untakeTell(project, due.flatMap((message) => message.ids));
+          continue;
         }
+        // Put back to the stored copy meanwhile, it lost to another instance's write: the held copy looks written and
+        // carries none of this change. Otherwise it landed if what is written is this copy, or the copy it became when
+        // that write put it on another instance's (as the held one is now).
+        const lost = (this.replaced.get(project.id) ?? 0) !== began;
+        const at = this.persistedAt.get(project.id);
+        const landedHere = !lost && at !== undefined && (at === copy || at === project.updatedAt);
+        if (landedHere) {
+          if (due) finishAfterReply(tell!.sendAfterSave(project, due));
+          continue;
+        }
+        if (due) untakeTell(project, due.flatMap((message) => message.ids));
+        unwritten.push(project.id);
+        if (!lost) failure ??= new Error(`The project ${project.id} could not be written.`);
         continue;
       }
       // After any write of the same document this instance already has out, so the two do not refuse each other.

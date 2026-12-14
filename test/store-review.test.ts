@@ -293,3 +293,51 @@ describe('RLDI-3: a project whose write failed for another reason', () => {
     assert.equal((await stored()).data.projects!.find((p) => p.id === old.id)!.description, 'Written');
   });
 });
+
+describe('A save that finds its copy already on its way, written by another save on this instance', () => {
+  async function overlapping(fail: () => Error): Promise<{ first: unknown; second: unknown; id: string }> {
+    const [a] = await twoInstances((s) => {
+      s.data.projects = [seedDemoProject()];
+    });
+    const project = a.data.projects![0]!;
+    project.description = 'Changed while another save is out';
+    touch(project);
+    const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+    let reached!: () => void;
+    const atStorage = new Promise<void>((resolve) => (reached = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+      if (args[0] === project.id) {
+        reached();
+        await gate;
+        throw fail();
+      }
+      return realPut(...args);
+    };
+    try {
+      const first = a.save().then(() => 'resolved', (err: unknown) => err);
+      await atStorage;
+      // The same copy, saved again while the first write is out.
+      const second = a.save().then(() => 'resolved', (err: unknown) => err);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      release();
+      return { first: await first, second: await second, id: project.id };
+    } finally {
+      storageAdapter.putDocumentIf = realPut;
+    }
+  }
+
+  it('is not answered as written when that write failed (store.ts outCopy)', async () => {
+    const { first, second } = await overlapping(() => new Error('storage is down'));
+    assert.match(String((first as Error).message), /storage is down/);
+    assert.ok(second instanceof Error, `the second save does not answer that the change was written: ${String(second)}`);
+  });
+
+  it('names the project as not written when that write lost to another instance (store.ts outCopy)', async () => {
+    const { first, second, id } = await overlapping(() => new StorageConflict('moved under it'));
+    assert.ok(first instanceof StoreConflict);
+    assert.ok(second instanceof StoreConflict, 'the second save does not answer that the change was written');
+    assert.equal((second as InstanceType<StoreModule['StoreConflict']>).wrote(id), false);
+  });
+});
