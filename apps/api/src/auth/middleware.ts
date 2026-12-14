@@ -1,10 +1,10 @@
 import type { NextFunction, Request, Response } from 'express';
-import { can, type Capability, type Membership, type Principal, type Tenant } from '@realytica/shared';
+import { can, chooseMembership, membershipsFor, type Capability, type Membership, type Principal, type Tenant } from '@realytica/shared';
 import { store } from '../store';
 import { withPrincipal } from './current';
 import { readAuthSettings, type AuthSettings } from './config';
 import { membershipIdFor } from './membership-id';
-import { resolvePrincipal } from './principal';
+import { NOT_YOUR_FIRM, resolvePrincipal } from './principal';
 import { TokenRejected, verifyIdToken } from './verify';
 import { DEVICE_TOKEN_PREFIX, deviceForToken, devicePrincipal, touchDevice, type DeviceRecord } from '../devices';
 
@@ -52,6 +52,25 @@ function workspace(): { tenants: Tenant[]; memberships: Membership[] } {
   return { tenants: store.data.tenants, memberships: store.data.memberships };
 }
 
+/**
+ * The firm a browser asks to act in, for a person in more than one. The web
+ * app sends the one chosen in its switcher; without it the person's first
+ * firm is used. Read only for a signed-in person: a paired phone acts in the
+ * firm it was paired in, and an API key in the firm that made it.
+ */
+export const FIRM_HEADER = 'x-realytica-firm';
+
+function wantedFirm(req: Request): string | undefined {
+  const raw = req.header(FIRM_HEADER)?.trim();
+  return raw ? raw.slice(0, 80) : undefined;
+}
+
+/** A refusal of the firm asked for, marked so the web app knows to forget it and ask again without one. */
+function refuseFirm(res: Response): void {
+  res.setHeader('x-realytica-firm-refused', '1');
+  res.status(403).json({ error: NOT_YOUR_FIRM });
+}
+
 function bearer(req: Request): string | undefined {
   const header = req.header('authorization') ?? req.header('Authorization');
   if (!header) return undefined;
@@ -69,11 +88,19 @@ function bearer(req: Request): string | undefined {
  * in production. A dev-only bypass that skips tenancy is a dev-only bypass
  * that hides tenancy bugs until the day they matter.
  */
-function localPrincipal(): { principal: Principal; changed: boolean } {
+function localPrincipal(wanted: string | undefined): { principal: Principal; changed: boolean } | undefined {
   const ws = workspace();
   const local = authSettings().localPrincipal;
-  let membership = ws.memberships.find((m) => m.subject === local.subject);
+  const mine = membershipsFor(ws.memberships, { subject: local.subject, email: local.email });
+  let membership = chooseMembership(mine, wanted);
   let changed = false;
+  if (!membership && mine.length > 0) return undefined;
+  for (const row of mine) {
+    if (!row.subject) {
+      row.subject = local.subject;
+      changed = true;
+    }
+  }
   if (!membership) {
     let tenant = ws.tenants[0];
     if (!tenant) {
@@ -130,7 +157,12 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   }
 
   if (config.mode === 'off') {
-    const { principal, changed } = localPrincipal();
+    const local = localPrincipal(wantedFirm(req));
+    if (!local) {
+      refuseFirm(res);
+      return;
+    }
+    const { principal, changed } = local;
     req.principal = principal;
     if (changed) await store.save();
     withPrincipal(principal, next);
@@ -145,7 +177,11 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
 
   try {
     const verified = await verifyIdToken(token, config.verifier!);
-    const resolved = resolvePrincipal(workspace(), verified, config);
+    const resolved = resolvePrincipal(workspace(), verified, config, wantedFirm(req));
+    if (!resolved.ok && resolved.firmRefused) {
+      refuseFirm(res);
+      return;
+    }
     if (!resolved.ok) {
       // A 403 is about standing rather than identity, so its reason is safe to
       // return: it tells a real person what to do next and tells an attacker

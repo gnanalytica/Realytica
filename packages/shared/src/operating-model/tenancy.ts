@@ -211,6 +211,41 @@ export function membershipFor(
 }
 
 /**
+ * Every firm this person is in, one membership a firm, in the order they
+ * were written: the deployment's first firm for its first people, and the
+ * firm a person was invited to first for everyone else.
+ *
+ * In each firm, a row bound to their subject wins over an unclaimed invite
+ * to their address, the rule `membershipFor` keeps for one firm. A row bound
+ * to another subject under the same address is somebody else's.
+ */
+export function membershipsFor(
+  memberships: Membership[],
+  identity: { subject: string; email: string },
+): Membership[] {
+  const bound = memberships.filter((m) => m.subject && m.subject === identity.subject);
+  const firms = new Set(bound.map((m) => m.tenantId));
+  const out = [...bound];
+  for (const m of memberships) {
+    if (m.subject || !sameEmail(m.email, identity.email) || firms.has(m.tenantId)) continue;
+    firms.add(m.tenantId);
+    out.push(m);
+  }
+  return memberships.filter((m) => out.includes(m));
+}
+
+/**
+ * The firm a request acts in, from the firms the person is in: the one the
+ * request names, when they are in it; the first otherwise. A firm named that
+ * is not theirs is `undefined`, refused by the caller, whether or not the
+ * firm exists.
+ */
+export function chooseMembership(mine: Membership[], wanted: string | undefined): Membership | undefined {
+  if (wanted) return mine.find((m) => m.tenantId === wanted);
+  return mine[0];
+}
+
+/**
  * A workspace must keep at least one owner.
  *
  * Otherwise the last owner demoting themselves — usually while tidying up —

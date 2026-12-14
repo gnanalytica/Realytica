@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   WORKSPACE_ROLES,
+  membershipsFor,
   normalisePhone,
   phoneHeldByOther,
   sameEmail,
@@ -12,7 +13,7 @@ import {
 } from '@realytica/shared';
 import { store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
-import { isOperator } from '../auth/operator';
+import { isNamedOperator, isOperator } from '../auth/operator';
 import { membershipIdFor } from '../auth/membership-id';
 
 /**
@@ -83,7 +84,15 @@ membersRouter.get('/', needs('read'), (req, res) => {
     // it. Carried here because it is what every screen already asks for when
     // it asks who is signed in, and because the prompts page needs it to stop
     // offering an edit the server will refuse.
-    me: { ...me, operator: isOperator(me) },
+    // `runsDeployment` is narrower: named in REALYTICA_OPERATORS, the only
+    // standing that may add a firm or move a project between firms.
+    me: { ...me, operator: isOperator(me), runsDeployment: isNamedOperator(me) },
+    // Every firm this person is in, for the switcher; the one acting is `tenant`.
+    firms: membershipsFor(store.data.memberships ?? [], { subject: me.subject, email: me.email }).map((m) => ({
+      id: m.tenantId,
+      name: (store.data.tenants ?? []).find((t) => t.id === m.tenantId)?.name ?? m.tenantId,
+      role: m.role,
+    })),
     members: rows(me.tenantId)
       .map((m) => ({
         email: m.email,

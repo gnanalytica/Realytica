@@ -151,14 +151,13 @@ describe('adding a second firm', () => {
     firmTwo = body.firm.id;
     assert.equal(body.firm.name, 'Firm Two');
     assert.equal(body.firm.projects, 0);
-    assert.deepEqual(body.owner, { email: 'ravi@firm-two.in', role: 'owner', signedIn: false });
+    assert.deepEqual(body.owner, { email: 'ravi@firm-two.in', role: 'owner', signedIn: false, inOtherFirms: false });
 
     const list = await call('GET', '/api/operator/firms', { token: asha() });
     assert.deepEqual((list.body as { firms: Array<{ name: string }> }).firms.map((f) => f.name).length, 2);
   });
 
-  it('refuses an address already in a firm, and a name already taken', async () => {
-    assert.equal((await call('POST', '/api/operator/firms', { token: asha(), body: { name: 'Firm Three', ownerEmail: 'ASHA@firm-one.in' } })).status, 409);
+  it('refuses a name already taken', async () => {
     assert.equal((await call('POST', '/api/operator/firms', { token: asha(), body: { name: 'firm two', ownerEmail: 'new@firm-three.in' } })).status, 409);
   });
 

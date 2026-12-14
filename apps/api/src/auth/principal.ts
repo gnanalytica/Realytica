@@ -1,5 +1,6 @@
 import {
-  membershipFor,
+  chooseMembership,
+  membershipsFor,
   sameEmail,
   type Membership,
   type Principal,
@@ -28,7 +29,10 @@ export interface Workspace {
 
 export type Resolution =
   | { ok: true; principal: Principal; /** Rows the caller must persist. */ changed: boolean; workspace: Workspace }
-  | { ok: false; status: 401 | 403; reason: string };
+  | { ok: false; status: 401 | 403; reason: string; /** The request named a firm this person is not in. */ firmRefused?: true };
+
+/** What a person is told when the firm they asked for is not one of theirs, whether or not it exists. */
+export const NOT_YOUR_FIRM = 'You are not in that firm. Choose another, or ask its owner to add you.';
 
 let sequence = 0;
 
@@ -66,24 +70,34 @@ export function resolvePrincipal(
   workspace: Workspace,
   token: VerifiedToken,
   settings: AuthSettings,
+  /** The firm the request names, if it names one. */
+  wantedFirm?: string,
 ): Resolution {
   if (settings.requireVerifiedEmail && token.email && !token.emailVerified) {
     return { ok: false, status: 403, reason: 'This account has not verified its email address.' };
   }
 
-  const existing = membershipFor(workspace.memberships, { subject: token.subject, email: token.email });
-  if (existing) {
+  // Every firm they are in. The request may name one (`x-realytica-firm`);
+  // it is taken from their own list, never looked up first, so a firm that is
+  // not theirs reads the same whether it exists or not.
+  const mine = membershipsFor(workspace.memberships, { subject: token.subject, email: token.email });
+  if (mine.length > 0) {
+    const existing = chooseMembership(mine, wantedFirm);
+    if (!existing) return { ok: false, status: 403, reason: NOT_YOUR_FIRM, firmRefused: true };
     let changed = false;
-    // The invite is claimed by whoever first signs in against it, and from
+    // An invite is claimed by whoever first signs in against it, and from
     // then on the subject is what matches. An email is reassignable inside a
-    // company; a subject is not.
-    if (!existing.subject) {
-      existing.subject = token.subject;
-      changed = true;
-    }
-    if (token.name && existing.name !== token.name) {
-      existing.name = token.name;
-      changed = true;
+    // company; a subject is not. Every firm's invite to them is claimed at
+    // once, so a firm they were added to later is theirs on the next request.
+    for (const row of mine) {
+      if (!row.subject) {
+        row.subject = token.subject;
+        changed = true;
+      }
+      if (token.name && row.name !== token.name) {
+        row.name = token.name;
+        changed = true;
+      }
     }
     // A day's resolution is enough to answer "is this seat still in use" and
     // avoids a store write on every single request.

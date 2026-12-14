@@ -1,23 +1,42 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { sameEmail, soleFirm, type Membership, type Tenant } from '@realytica/shared';
-import { store } from '../store';
+import {
+  WORKSPACE_ROLES,
+  firmOf,
+  normalisePhone,
+  phoneHeldByOther,
+  reachesEveryProject,
+  recordAuditEvent,
+  sameEmail,
+  soleFirm,
+  wouldOrphanWorkspace,
+  type Membership,
+  type Tenant,
+  type WorkspaceRole,
+} from '@realytica/shared';
+import { StoreConflict, store } from '../store';
 import { principalOf } from '../auth/middleware';
 import { isNamedOperator } from '../auth/operator';
 import { membershipIdFor } from '../auth/membership-id';
+import { changeFc } from '../fc/documents';
+import { phoneFor } from './members';
 
 /**
  * The firms on this deployment, for whoever runs it.
  *
- * GET  /firms    every firm, with how many people and projects it has
- * POST /firms    add a firm and invite its first owner by email
+ * GET  /firms                every firm, with its people and projects
+ * POST /firms                add a firm and invite its first owner by email
+ * POST /firms/:id/people     put a person in a firm with a role, by email
+ * POST /projects/:id/move    move a project from its firm to another
  *
  * Only for an address named in `REALYTICA_OPERATORS`. A firm is otherwise
  * made only by the first sign-in on an empty deployment, so this is the one
  * way a second firm comes to exist. Its owner signs in with the invited
  * address and lands in the new firm, which starts empty: nothing of another
- * firm is listed, opened or counted for them.
+ * firm is listed, opened or counted for them. One address may be in several
+ * firms, with a role in each; the web app's switcher says which one a
+ * request acts in (`auth/middleware.ts`).
  *
  * Before the second firm is added, every project that names no firm is
  * given the one firm there is. Until then such a project is that firm's by
@@ -38,16 +57,25 @@ function namedOperator(req: Request, res: Response, next: NextFunction): void {
 operatorRouter.use(namedOperator);
 
 function firmRow(tenant: Tenant) {
+  const people = (store.data.memberships ?? []).filter((m) => m.tenantId === tenant.id);
+  const projects = (store.data.projects ?? []).filter((p) => firmOf(p, store.data.tenants) === tenant.id);
   return {
     id: tenant.id,
     name: tenant.name,
     createdAt: tenant.createdAt,
-    people: (store.data.memberships ?? []).filter((m) => m.tenantId === tenant.id).length,
-    projects: (store.data.projects ?? []).filter((p) => p.tenantId === tenant.id).length,
+    people: people.length,
+    projects: projects.length,
+    members: people
+      .map((m) => ({ email: m.email, ...(m.name ? { name: m.name } : {}), role: m.role, signedIn: Boolean(m.subject) }))
+      .sort((a, b) => a.email.localeCompare(b.email)),
+    projectList: projects
+      .map((p) => ({ id: p.id, name: p.name, reference: p.reference }))
+      .sort((a, b) => a.reference.localeCompare(b.reference)),
   };
 }
 
-operatorRouter.get('/firms', (_req, res) => {
+operatorRouter.get('/firms', async (_req, res) => {
+  await store.syncIndex().catch(() => undefined);
   res.json({ firms: (store.data.tenants ?? []).map(firmRow) });
 });
 
@@ -70,11 +98,6 @@ operatorRouter.post('/firms', async (req, res) => {
     res.status(409).json({ error: 'A firm by that name is already on this deployment.' });
     return;
   }
-  // One address, one firm: sign-in finds a person's membership by address across every firm, so a second would never be reached.
-  if (memberships.some((m) => sameEmail(m.email, ownerEmail))) {
-    res.status(409).json({ error: 'That address is already in a firm on this deployment. Invite a different address.' });
-    return;
-  }
 
   // Every project that names no firm is the one firm's, written down before a second firm makes that ambiguous.
   const first = soleFirm(tenants);
@@ -91,9 +114,194 @@ operatorRouter.post('/firms', async (req, res) => {
 
   const at = new Date().toISOString();
   const tenant: Tenant = { id: `tnt_${randomUUID().replace(/-/g, '').slice(0, 20)}`, name, createdAt: at };
-  const owner: Membership = { id: membershipIdFor(tenant.id, ownerEmail), tenantId: tenant.id, email: ownerEmail, role: 'owner', invitedBy: me.email, createdAt: at };
+  // The owner may already be in another firm: they are the same person, in one more firm, and switch between them.
+  const known = memberships.find((m) => sameEmail(m.email, ownerEmail));
+  const owner: Membership = { id: membershipIdFor(tenant.id, ownerEmail), tenantId: tenant.id, email: known?.email ?? ownerEmail, ...(known?.name ? { name: known.name } : {}), role: 'owner', invitedBy: me.email, createdAt: at };
   tenants.push(tenant);
   memberships.push(owner);
   await store.save();
-  res.status(201).json({ firm: firmRow(tenant), owner: { email: owner.email, role: owner.role, signedIn: false } });
+  res.status(201).json({ firm: firmRow(tenant), owner: { email: owner.email, role: owner.role, signedIn: false, inOtherFirms: Boolean(known) } });
+});
+
+const personSchema = z.object({
+  email: z.string().trim().email().max(254),
+  role: z.enum(WORKSPACE_ROLES as [WorkspaceRole, ...WorkspaceRole[]]).default('staff'),
+  phone: z.string().trim().max(40).optional(),
+});
+
+/**
+ * Put a person in a firm with a role: somebody already in another firm, or
+ * somebody new. Already in this one, their role there is changed, as long as
+ * the firm keeps an owner. Their phone, if one is given, is checked against
+ * the firm's other people; if none is given and they carry one in another
+ * firm, it is carried here too where nobody in this firm holds it, so Field
+ * Companion knows them on this firm's link as well.
+ */
+operatorRouter.post('/firms/:id/people', async (req, res) => {
+  const me = principalOf(req);
+  const tenant = (store.data.tenants ?? []).find((t) => t.id === req.params.id);
+  if (!tenant) {
+    res.status(404).json({ error: 'No such firm on this deployment.' });
+    return;
+  }
+  const parsed = personSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Give the email of the person and their role in the firm.' });
+    return;
+  }
+  const { email, role } = parsed.data;
+  const memberships = store.data.memberships ?? (store.data.memberships = []);
+  const elsewhere = memberships.filter((m) => m.tenantId !== tenant.id && sameEmail(m.email, email));
+
+  let phone: string | undefined;
+  if (parsed.data.phone?.trim()) {
+    const checked = phoneFor(tenant.id, email, parsed.data.phone);
+    if (!checked.ok) {
+      res.status(checked.status).json({ error: checked.error });
+      return;
+    }
+    phone = checked.phone;
+  } else {
+    const carried = elsewhere.find((m) => m.phone)?.phone;
+    const theirs = carried ? normalisePhone(carried) : undefined;
+    if (theirs && !phoneHeldByOther({ memberships, grants: store.data.grants ?? [] }, tenant.id, theirs, email)) phone = theirs;
+  }
+
+  const held = memberships.find((m) => m.tenantId === tenant.id && sameEmail(m.email, email));
+  if (held) {
+    if (wouldOrphanWorkspace(memberships, tenant.id, held, role)) {
+      res.status(409).json({ error: 'That is the firm\'s only owner. Make somebody else an owner first.' });
+      return;
+    }
+    held.role = role;
+    if (phone && !held.phone) held.phone = phone;
+    await store.save();
+    res.json({ firm: tenant.id, email: held.email, role: held.role, ...(held.phone ? { phone: held.phone } : {}), signedIn: Boolean(held.subject), added: false });
+    return;
+  }
+  const name = elsewhere.find((m) => m.name)?.name;
+  const membership: Membership = {
+    id: membershipIdFor(tenant.id, email),
+    tenantId: tenant.id,
+    email: elsewhere[0]?.email ?? email,
+    ...(name ? { name } : {}),
+    ...(phone ? { phone } : {}),
+    role,
+    invitedBy: me.email,
+    createdAt: new Date().toISOString(),
+  };
+  memberships.push(membership);
+  await store.save();
+  res.status(201).json({ firm: tenant.id, email: membership.email, role, ...(phone ? { phone } : {}), signedIn: false, added: true, inOtherFirms: elsewhere.length > 0 });
+});
+
+const moveSchema = z.object({ toFirm: z.string().trim().min(1).max(80) });
+
+/** Tell Field Companion's sync that a firm's snapshot is stale, whatever the hash says; it goes on the next run. */
+async function syncDirty(tenantIds: string[]): Promise<void> {
+  await changeFc('fc-links', (held) => {
+    for (const link of held.links) if (tenantIds.includes(link.tenantId) && !link.endedAt) delete link.syncHash;
+  });
+}
+
+/**
+ * Move a project to another firm.
+ *
+ * The project is the new firm's from the next request on: listed, opened and
+ * counted there, and nowhere in the old one. What hangs on it goes with it.
+ * Its collaborator grants are the project's, so they move, and each holder
+ * is put in the new firm as a collaborator where they are not in it already,
+ * or the grant would open nothing. A grant's phone that somebody else in the
+ * new firm holds is taken off it and named in the answer. The team list is
+ * kept as it is; the people on it who are not in the new firm are named in
+ * the answer and on the project's trail, for the new firm to invite or take
+ * off. Both firms' Field Companion snapshots are sent again.
+ */
+operatorRouter.post('/projects/:id/move', async (req, res) => {
+  const me = principalOf(req);
+  const parsed = moveSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Say which firm the project goes to.' });
+    return;
+  }
+  await store.syncIndex().catch(() => undefined);
+  await store.syncProject(req.params.id).catch(() => undefined);
+  const tenants = store.data.tenants ?? [];
+  const project = (store.data.projects ?? []).find((p) => p.id === req.params.id);
+  if (!project) {
+    res.status(404).json({ error: 'No such project on this deployment.' });
+    return;
+  }
+  const to = tenants.find((t) => t.id === parsed.data.toFirm);
+  if (!to) {
+    res.status(404).json({ error: 'No such firm on this deployment.' });
+    return;
+  }
+  const from = firmOf(project, tenants);
+  if (from === to.id) {
+    res.status(409).json({ error: `That project is already ${to.name}'s.` });
+    return;
+  }
+  const fromName = tenants.find((t) => t.id === from)?.name ?? from ?? 'no firm';
+  const memberships = store.data.memberships ?? (store.data.memberships = []);
+  const grants = (store.data.grants ?? []).filter((g) => g.tenantId === from && g.projectId === project.id);
+  const now = new Date().toISOString();
+
+  const addedAsCollaborators: string[] = [];
+  const phonesTakenOff: string[] = [];
+  for (const grant of grants) {
+    grant.tenantId = to.id;
+    let member = memberships.find((m) => m.tenantId === to.id && sameEmail(m.email, grant.email));
+    if (!member) {
+      member = { id: membershipIdFor(to.id, grant.email), tenantId: to.id, email: grant.email, role: 'collaborator', invitedBy: me.email, createdAt: now };
+      memberships.push(member);
+      addedAsCollaborators.push(grant.email);
+    }
+    if (!grant.phone) continue;
+    // The person's phone in the new firm wins; a phone somebody else there holds is not theirs to bring.
+    if (member.phone) grant.phone = member.phone;
+    else if (phoneHeldByOther({ memberships, grants: store.data.grants ?? [] }, to.id, grant.phone, grant.email)) {
+      delete grant.phone;
+      phonesTakenOff.push(grant.email);
+    } else member.phone = grant.phone;
+  }
+
+  const inFirm = (email: string) =>
+    memberships.some((m) => m.tenantId === to.id && sameEmail(m.email, email) && reachesEveryProject(m.role))
+    || (store.data.grants ?? []).some((g) => g.tenantId === to.id && g.projectId === project.id && sameEmail(g.email, email));
+  const teamNotInFirm = (project.team ?? []).map((t) => t.email).filter((email) => !inFirm(email));
+
+  project.tenantId = to.id;
+  recordAuditEvent(project, {
+    actor: me.email,
+    action: 'project_moved',
+    entityType: 'project',
+    entityId: project.id,
+    oldValue: fromName,
+    newValue: to.name,
+    reason: teamNotInFirm.length
+      ? `Moved by whoever runs the deployment. On the team but not in ${to.name}: ${teamNotInFirm.join(', ')}.`
+      : 'Moved by whoever runs the deployment.',
+    at: now,
+  });
+  try {
+    await store.save();
+  } catch (err) {
+    if (err instanceof StoreConflict) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
+    throw err;
+  }
+  await syncDirty([from, to.id].filter((id): id is string => Boolean(id))).catch((err: Error) => console.warn(`[operator] could not mark Field Companion sync stale: ${err.message}`));
+  console.log(`[operator] ${me.email} moved ${project.reference} from ${fromName} to ${to.name}`);
+  res.json({
+    project: { id: project.id, name: project.name, reference: project.reference, firm: to.id },
+    from: from ?? null,
+    to: to.id,
+    grantsMoved: grants.length,
+    addedAsCollaborators,
+    phonesTakenOff,
+    teamNotInFirm,
+  });
 });
