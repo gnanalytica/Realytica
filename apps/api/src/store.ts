@@ -282,14 +282,35 @@ interface Shard {
  */
 export class StoreConflict extends Error {
   readonly status = 409;
-  constructor(message = 'Somebody else changed this at the same moment. Reload to see their change, then make yours again.') {
+  /**
+   * What a save could not write, where it says: the projects whose change
+   * was not written (each now holds what is stored), and whether the
+   * workspace document was not. Absent when it is not known, and then
+   * nothing may be taken as written.
+   */
+  readonly unwritten?: { projects: readonly string[]; workspace: boolean };
+  constructor(message = 'Somebody else changed this at the same moment. Reload to see their change, then make yours again.', unwritten?: { projects: readonly string[]; workspace: boolean }) {
     super(message);
     this.name = 'StoreConflict';
+    if (unwritten) this.unwritten = unwritten;
+  }
+
+  /** Whether this project's change was written all the same: the conflict was another project's, or the workspace document's. */
+  wrote(projectId: string): boolean {
+    return this.unwritten !== undefined && !this.unwritten.projects.includes(projectId);
   }
 }
 
 /** How many times a write is tried again after storage refused it as stale. */
 const WRITE_ATTEMPTS = 4;
+
+/**
+ * How many times the workspace document is tried again, and how long to wait
+ * before each: every instance writes it, so a busy moment is waited out, a
+ * little longer each time and never in step with another instance.
+ */
+const CORE_ATTEMPTS = 6;
+const coreBackoff = (attempt: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20 * 2 ** attempt + Math.floor(Math.random() * 20)));
 
 /**
  * Fields of a project worked out from the rest on every save. Where two
@@ -1004,6 +1025,11 @@ export class Store {
      * still holds the copy the writer started from (`writeShard`). The one
      * that finds it moved puts its own change on the stored copy and tries
      * again, or, where both changed the same thing, refuses with a 409.
+     *
+     * One project refused is that project's alone: every other project, and
+     * the workspace document, is still written, and the 409 says which were
+     * not (`StoreConflict.unwritten`), so a caller whose own project was
+     * written knows its change stands and is not asked to make it again.
      */
     const changed = projects.filter(project => this.persistedAt.get(project.id) !== project.updatedAt);
     // How many times each was put back to the stored copy, as this save began; see `replaced`.
@@ -1038,6 +1064,10 @@ export class Store {
       }
       refresh(project);
     }
+    // The projects whose change this save could not write, the first failure that was not a conflict, and what it wrote.
+    const unwritten: string[] = [];
+    let failure: unknown;
+    const written = new Set<string>();
     for (const project of changed) {
       // Off the list since this save began: it is being removed, or has been, and its document is not written back.
       if (!(this.data.projects ?? []).includes(project)) continue;
@@ -1047,11 +1077,14 @@ export class Store {
       if (this.outCopy.get(project.id) === project.updatedAt) {
         const due = told.get(project.id);
         const landing = this.writing.get(project.id);
+        const began = generation.get(project.id) ?? 0;
         if (due) {
           finishAfterReply(
             (async () => {
               await landing;
-              if (this.persistedAt.get(project.id) === project.updatedAt) await tell!.sendAfterSave(project, due);
+              // Written, and not put back to the stored copy meanwhile: a write that lost to another instance's leaves the
+              // held copy as stored, which looks written and carries none of what was taken.
+              if (this.persistedAt.get(project.id) === project.updatedAt && (this.replaced.get(project.id) ?? 0) === began) await tell!.sendAfterSave(project, due);
               else untakeTell(project, due.flatMap((message) => message.ids));
             })(),
           );
@@ -1077,12 +1110,14 @@ export class Store {
         wrote = await put;
       } catch (err) {
         // What was taken to tell people on a project not written is given back: this copy does not say it left, and the next save takes it again.
-        for (const unwritten of changed) {
-          const due = told.get(unwritten.id);
-          if (due && this.persistedAt.get(unwritten.id) !== unwritten.updatedAt) untakeTell(unwritten, due.flatMap((message) => message.ids));
-        }
-        throw err;
+        const due = told.get(project.id);
+        if (due && this.persistedAt.get(project.id) !== project.updatedAt) untakeTell(project, due.flatMap((message) => message.ids));
+        // One project not written is that project's: the others, and the workspace, are written all the same, and the caller is told which.
+        unwritten.push(project.id);
+        if (!(err instanceof StoreConflict || err instanceof StorageConflict)) failure ??= err;
+        continue;
       }
+      written.add(project.id);
       // Not written: taken off the list meanwhile, or already written by a save that overlapped this one. That save's
       // copy was made after this one took what was due, so it carries it: it is sent. Off the list, it is given back.
       if (wrote === undefined) {
@@ -1106,7 +1141,13 @@ export class Store {
       if (!live.has(id)) this.forget(id);
     }
 
-    await this.writeCore(live);
+    let workspace = false;
+    try {
+      await this.writeCore(live);
+    } catch (err) {
+      if (!(err instanceof StoreConflict)) throw err;
+      workspace = true;
+    }
 
     // After the store is durable, never before: the graph is an index over it,
     // and an index written ahead of the thing it indexes can point at a state
@@ -1146,16 +1187,25 @@ export class Store {
     this.catchUpGraph(true);
     this.remember(true);
 
-    // Then tell people of alerts. Sent after the write, so an alert nobody can open is never mailed.
+    // Then tell people of alerts. Sent after the write, so an alert nobody can open is never mailed, and only for what was written.
+    const landed = changed.filter((project) => !unwritten.includes(project.id));
     if (raised.size) {
       const { notifyRaised } = await import('./notify');
-      for (const project of changed) {
+      for (const project of landed) {
         const fresh = raised.get(project.id);
         if (fresh) await notifyRaised(project, fresh);
       }
     }
     // And tell the systems that asked to be told: what the trail and the alerts of each written project say just happened.
-    if (changed.length) finishAfterReply(import('./integrations/observe').then(({ observeSaved }) => observeSaved(changed)));
+    if (landed.length) finishAfterReply(import('./integrations/observe').then(({ observeSaved }) => observeSaved(landed)));
+
+    if (failure !== undefined) throw failure;
+    if (unwritten.length || workspace) {
+      throw new StoreConflict(
+        unwritten.length ? undefined : 'The workspace was being changed from elsewhere at the same moment. Try again.',
+        { projects: unwritten, workspace },
+      );
+    }
   }
 
   /**
@@ -1208,7 +1258,14 @@ export class Store {
       } finally {
         if (this.outCopy.get(id) === updatedAt) this.outCopy.delete(id);
       }
-      const stored = await this.readShard(id, true);
+      let stored: Shard | null;
+      try {
+        stored = await this.readShard(id, true);
+      } catch (err) {
+        // Changing while it was read: another try, as a refused write is.
+        if (err instanceof StorageConflict) continue;
+        throw err;
+      }
       if (!stored) {
         // Gone from storage since: written again, as a project kept here always was.
         this.shardVersion.set(id, null);
@@ -1239,7 +1296,10 @@ export class Store {
       this.adopt(stored);
     }
     // Storage moved under every try: the stored copy stands, and the person tries again.
-    const stored = await this.readShard(id, true);
+    const stored = await this.readShard(id, true).catch((err: unknown) => {
+      if (err instanceof StorageConflict) return null;
+      throw err;
+    });
     if (stored) this.takeStored(project, stored);
     throw new StoreConflict();
   }
@@ -1291,8 +1351,17 @@ export class Store {
     let merged: Record<string, unknown> = {};
     let ids = new Set<string>();
     for (let attempt = 0; ; attempt += 1) {
+      if (attempt > 0) await coreBackoff(attempt - 1);
       // A document that is there and cannot be read throws here rather than reading as absent: written over as absent, it would be lost.
-      const stored = await storageAdapter.readStoreVersioned();
+      let stored: Awaited<ReturnType<typeof storageAdapter.readStoreVersioned>>;
+      try {
+        stored = await storageAdapter.readStoreVersioned();
+      } catch (err) {
+        // Changing while it was read: another try, as a refused write is.
+        if (!(err instanceof StorageConflict)) throw err;
+        if (attempt + 1 >= CORE_ATTEMPTS) throw new StoreConflict('The workspace was being changed from elsewhere at the same moment. Try again.');
+        continue;
+      }
       const raw = (stored?.data ?? {}) as StoreData & Record<string, unknown>;
       ids = new Set([...(Array.isArray(raw.projectIds) ? raw.projectIds : []), ...created]);
       for (const id of removed) ids.delete(id);
@@ -1304,7 +1373,7 @@ export class Store {
         break;
       } catch (err) {
         if (!(err instanceof StorageConflict)) throw err;
-        if (attempt + 1 >= WRITE_ATTEMPTS) throw new StoreConflict('The workspace was being changed from elsewhere at the same moment. Try again.');
+        if (attempt + 1 >= CORE_ATTEMPTS) throw new StoreConflict('The workspace was being changed from elsewhere at the same moment. Try again.');
       }
     }
 

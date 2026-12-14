@@ -151,3 +151,109 @@ describe('RLDI-5: a notice taken by two saves at once', () => {
     assert.equal((held.tell!.notices![0] as { batchedAt?: string }).batchedAt, '2026-12-14T10:00:01.000Z');
   });
 });
+
+describe('RLDI-3: one project refused is that project’s alone', () => {
+  it('writes the other projects and the workspace, and says which project was not written', async () => {
+    const [a, b] = await twoInstances((s) => {
+      const first = seedDemoProject();
+      const second = seedDemoProject();
+      second.id = `${first.id}-second`;
+      s.data.projects = [first, second];
+    });
+    const [onA, otherOnA] = a.data.projects!;
+    const onB = b.data.projects![0]!;
+    onB.name = 'Named on B';
+    touch(onB);
+    await b.save();
+
+    onA!.name = 'Named on A';
+    touch(onA!);
+    otherOnA!.description = 'Described on A';
+    touch(otherOnA!);
+    a.data.flows = [{ id: 'flw_from_a' } as never];
+    let refused: InstanceType<StoreModule['StoreConflict']> | undefined;
+    await a.save().catch((err: unknown) => {
+      refused = err as InstanceType<StoreModule['StoreConflict']>;
+    });
+    assert.ok(refused instanceof StoreConflict, 'the project both changed is refused');
+    assert.deepEqual(refused!.unwritten, { projects: [onA!.id], workspace: false });
+    assert.equal(refused!.wrote(onA!.id), false);
+    assert.equal(refused!.wrote(otherOnA!.id), true);
+
+    const held = await stored();
+    assert.equal(held.data.projects!.find((p) => p.id === onA!.id)!.name, 'Named on B');
+    assert.equal(held.data.projects!.find((p) => p.id === otherOnA!.id)!.description, 'Described on A', 'the other project is written');
+    assert.ok(held.data.flows?.some((flow) => flow.id === 'flw_from_a'), 'the workspace is written');
+  });
+
+  it('a conflict that says nothing of what was written is taken as nothing written', () => {
+    assert.equal(new StoreConflict().wrote('prj_any'), false);
+  });
+
+  it('waits out a busy workspace document rather than refusing at once', async () => {
+    const [a] = await twoInstances(() => undefined);
+    a.data.flows = [{ id: 'flw_busy' } as never];
+    const real = storageAdapter.writeStoreIf.bind(storageAdapter);
+    let refusals = 5;
+    storageAdapter.writeStoreIf = async (...args: Parameters<typeof real>) => {
+      if (refusals > 0) {
+        refusals -= 1;
+        throw new StorageConflict('The workspace document');
+      }
+      return real(...args);
+    };
+    try {
+      await a.save();
+    } finally {
+      storageAdapter.writeStoreIf = real;
+    }
+    assert.ok((await stored()).data.flows?.some((flow) => flow.id === 'flw_busy'));
+  });
+});
+
+describe('RLDI-9: a document that keeps changing while it is read', () => {
+  it('is read again, for a project and for the workspace, instead of failing the save', async () => {
+    const [a, b] = await twoInstances((s) => {
+      s.data.projects = [seedDemoProject()];
+    });
+    const onB = b.data.projects![0]!;
+    onB.name = 'Named on B';
+    touch(onB);
+    await b.save();
+
+    const onA = a.data.projects![0]!;
+    onA.description = 'Described on A';
+    touch(onA);
+    a.data.flows = [{ id: 'flw_read_busy' } as never];
+    const readProject = storageAdapter.getDocumentVersioned.bind(storageAdapter);
+    const readCore = storageAdapter.readStoreVersioned.bind(storageAdapter);
+    let projectBusy = 1;
+    let coreBusy = 1;
+    storageAdapter.getDocumentVersioned = async (...args: Parameters<typeof readProject>) => {
+      if (args[0] === onA.id && projectBusy > 0) {
+        projectBusy -= 1;
+        throw new StorageConflict(`${args[0]} kept changing while it was read`);
+      }
+      return readProject(...args);
+    };
+    storageAdapter.readStoreVersioned = async () => {
+      if (coreBusy > 0) {
+        coreBusy -= 1;
+        throw new StorageConflict('the workspace kept changing while it was read');
+      }
+      return readCore();
+    };
+    try {
+      await a.save();
+    } finally {
+      storageAdapter.getDocumentVersioned = readProject;
+      storageAdapter.readStoreVersioned = readCore;
+    }
+    assert.equal(projectBusy, 0);
+    assert.equal(coreBusy, 0);
+    const held = await stored();
+    assert.equal(held.data.projects![0]!.name, 'Named on B');
+    assert.equal(held.data.projects![0]!.description, 'Described on A');
+    assert.ok(held.data.flows?.some((flow) => flow.id === 'flw_read_busy'));
+  });
+});
