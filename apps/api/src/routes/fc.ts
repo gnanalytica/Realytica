@@ -249,6 +249,14 @@ fcRouter.post('/ask', read(onProject.extend({ question: z.string().trim().min(1)
 /* ==================================================================== */
 
 const ACT_KEPT_MS = 7 * 86_400_000;
+
+/**
+ * The site log's limits as Field Companion's own checks have them, so what it
+ * lets a person say is never refused here, every retry alike: weather up to
+ * 100 characters, and up to 100,000 people. Written in the contract.
+ */
+const SITE_LOG_WEATHER_MOST = 100;
+const SITE_LOG_MANPOWER_MOST = 100_000;
 const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const SEVERITY = z.enum(['low', 'medium', 'high', 'critical']);
 
@@ -271,8 +279,8 @@ const actSchema = z.discriminatedUnion('op', [
     projectId: PROJECT_ID,
     date: DAY,
     text: z.string().trim().min(1).max(4000),
-    manpower: z.union([z.number().int().min(0).max(5000), z.array(z.object({ trade: z.string().trim().min(1).max(60), count: z.number().int().min(0).max(5000) })).max(40)]).optional(),
-    weather: z.string().trim().max(80).optional(),
+    manpower: z.union([z.number().int().min(0).max(SITE_LOG_MANPOWER_MOST), z.array(z.object({ trade: z.string().trim().min(1).max(60), count: z.number().int().min(0).max(SITE_LOG_MANPOWER_MOST) })).max(40)]).optional(),
+    weather: z.string().trim().max(SITE_LOG_WEATHER_MOST).optional(),
     readings: z.array(z.object({ milestoneId: z.string().max(80), percent: z.number().min(0).max(100) })).max(60).optional(),
     photoRefs: z.array(z.string().max(80)).max(20).optional(),
   }),

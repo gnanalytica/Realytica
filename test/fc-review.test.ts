@@ -522,3 +522,16 @@ describe('XR-4: a notice for somebody Field Companion has not been told of yet',
     assert.equal(sent.slice(again).filter((held) => held.path === 'sync').length, 0);
   });
 });
+
+describe('XR-3: a site log at Field Companion’s own limits', () => {
+  it('is filed, not refused on every retry', async () => {
+    const weather = 'Light rain in the morning, clear by noon, strong wind from the west through the afternoon.'.padEnd(100, '.');
+    assert.equal(weather.length, 100);
+    const filed = await fc('act', { ref: asha, phone: ASHA, requestId: 'xr3-limits', op: 'site_log', projectId: lake.id, date: '2026-12-14', text: 'Raft foundation pour, all hands', weather, manpower: 20_000 });
+    assert.equal(filed.status, 200, JSON.stringify(filed.body));
+    const entry = (await project(lake.id)).siteLog!.find((held) => held.id === filed.body.entryId)!;
+    assert.equal(entry.weather, weather);
+    assert.deepEqual(entry.manpower, [{ trade: 'All trades', count: 20_000 }]);
+    assert.equal((await fc('act', { ref: asha, phone: ASHA, requestId: 'xr3-over', op: 'site_log', projectId: lake.id, date: '2026-12-14', text: 'x', weather: `${weather}!` })).status, 400);
+  });
+});
