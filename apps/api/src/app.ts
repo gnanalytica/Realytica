@@ -41,6 +41,7 @@ import { deviceClaimRouter, devicesRouter } from './routes/devices';
 import { cronRouter } from './routes/cron';
 import { connectorRouter } from './routes/connector';
 import { outsideHooksRouter, outsideRouter } from './routes/outside';
+import { fcRouter } from './routes/fc';
 import { fileSweepRouter } from './routes/file-sweep';
 import { integrationsRouter } from './routes/integrations';
 import { setupRouter } from './routes/setup';
@@ -73,6 +74,8 @@ routeAsyncErrors(app);
 app.use(cors(corsPolicy()));
 // What the email provider posts: ahead of the JSON reader, since it is checked by a signature over its bytes, and ahead of sign-in.
 app.use('/api/outside/hooks', outsideHooksRouter);
+// Field Companion asking for a person: signed over its bytes too, by the firm's link, and never signed in.
+app.use('/api/fc', fcRouter);
 app.use(express.json({ limit: '2mb' }));
 
 /*
