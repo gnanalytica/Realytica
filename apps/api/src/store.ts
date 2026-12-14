@@ -557,11 +557,12 @@ export class Store {
    * its own boot. Without this, a project refreshed through one instance was
    * missing from the next list another served, and a member added through
    * one was refused by the other. Called before every request; throttled,
-   * and concurrent callers share one read.
+   * and concurrent callers share one read. `force` reads now, for a change
+   * that must see every project there is.
    */
-  async syncIndex(): Promise<void> {
+  async syncIndex(opts: { force?: boolean } = {}): Promise<void> {
     const now = Date.now();
-    if (this.indexSync && now - this.indexSync.at < INDEX_SYNC_INTERVAL_MS) return this.indexSync.promise;
+    if (!opts.force && this.indexSync && now - this.indexSync.at < INDEX_SYNC_INTERVAL_MS) return this.indexSync.promise;
     const promise = this.pullIndex()
       .catch((err: unknown) => {
         console.warn(`[store] could not sync the workspace: ${(err as Error).message}`);
