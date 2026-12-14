@@ -178,25 +178,37 @@ function scoreAgainst(fileWords: Set<string>, row: MatchRow, weight: Map<string,
  * that list, and matching against rows they cannot see is how a file ends up on
  * a different assessment's copy of the same expected title.
  */
+function ranked(rows: readonly MatchRow[], fileName: string, weight: Map<string, number>): Array<{ row: MatchRow; fit: Fit }> {
+  const fileWords = new Set(words(fileName));
+  if (fileWords.size === 0) return [];
+  return rows
+    .map((row) => ({ row, fit: scoreAgainst(fileWords, row, weight) }))
+    .filter((s) => s.fit.coverage >= FILE_MATCH_FLOOR)
+    .sort(
+      (a, b) =>
+        b.fit.coverage - a.fit.coverage ||
+        // A fully-matched two-word title used more of the filename than a
+        // fully-matched one-word title did.
+        b.fit.matched - a.fit.matched ||
+        // And a row still waiting for its document beats one already filed.
+        Number(wanting(b.row)) - Number(wanting(a.row)),
+    );
+}
+
+/**
+ * Every row one file's name could be for, best first, each with its score:
+ * the same rule as `matchFilesToEvidence`, without stopping at the first
+ * two. For a list to pick from, where a person chooses.
+ */
+export function rowsForFile(rows: readonly MatchRow[], fileName: string): Array<{ id: string; title: string; score: number }> {
+  return ranked(rows, fileName, weights(rows)).map(({ row, fit }) => ({ id: row.id, title: row.title, score: fit.coverage }));
+}
+
 export function matchFilesToEvidence(rows: readonly MatchRow[], fileNames: string[]): EvidenceFileMatch[] {
   const weight = weights(rows);
 
   return fileNames.map((fileName) => {
-    const fileWords = new Set(words(fileName));
-    if (fileWords.size === 0) return { fileName, score: 0 };
-
-    const scored = rows
-      .map((row) => ({ row, fit: scoreAgainst(fileWords, row, weight) }))
-      .filter((s) => s.fit.coverage >= FILE_MATCH_FLOOR)
-      .sort(
-        (a, b) =>
-          b.fit.coverage - a.fit.coverage ||
-          // A fully-matched two-word title used more of the filename than a
-          // fully-matched one-word title did.
-          b.fit.matched - a.fit.matched ||
-          // And a row still waiting for its document beats one already filed.
-          Number(wanting(b.row)) - Number(wanting(a.row)),
-      );
+    const scored = ranked(rows, fileName, weight);
 
     const best = scored[0];
     if (!best) return { fileName, score: 0 };

@@ -1429,6 +1429,12 @@ export interface EvidenceRecord {
    * from what the document is; see `documentWorkstream`.
    */
   workstream?: string;
+  /**
+   * Where the file came from, when it was sent on WhatsApp through Field
+   * Companion and accepted here: Field Companion's id for the message and
+   * the SHA-256 of the exact bytes, so the file can be traced back.
+   */
+  filedFrom?: { via: 'whatsapp'; fcMediaId: string; sha256: string };
   /** How its words were obtained: its own text layer, or OCR of a scan. */
   readMethod?: 'text' | 'ocr' | 'mixed';
   /**

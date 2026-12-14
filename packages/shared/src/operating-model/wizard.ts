@@ -78,6 +78,7 @@ import { documentTypeOfKind, kindAsRead, setDocumentWorkstream } from './vault';
 import { shownWords } from './chat-places';
 import { asksAQuestion, readInstruction, wordsOf } from './instruction';
 import { setProjectDepartments, type MayDecide } from './team';
+import { answerOwedLine, owedRefOf } from './owed-line';
 import { addRequest } from './project-requests';
 import { DEPARTMENT_KEYS, STAGES, stageAndStep, stageEntryStep, type DepartmentKey } from './departments';
 
@@ -797,6 +798,13 @@ export function commitChatProposal(
         actor,
       );
     }
+    // A paper sent on WhatsApp through Field Companion says where it came from, so the file can be traced back.
+    if (payload.via === 'whatsapp' && typeof payload.fcMediaId === 'string' && typeof payload.sha256 === 'string') {
+      evidence.filedFrom = { via: 'whatsapp', fcMediaId: payload.fcMediaId, sha256: payload.sha256 };
+    }
+    // A paper sent for a line that is owed answers that line now it is filed, and only now: sending it marked nothing in hand.
+    const owed = owedRefOf(payload.owed);
+    if (owed) answerOwedLine(project, owed, evidence.id, actor);
     // A document that answers other open rows too — the DD's "Title
     // extract" beside the pack's "Sale deed" — answers all of them. Only as
     // the paper the rules read it as: a row typed before, by a person or an
