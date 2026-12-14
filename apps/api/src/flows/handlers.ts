@@ -13,7 +13,7 @@ import {
 } from '@realytica/shared';
 import { agentCapability, allDescriptors, resolveRoute } from '@realytica/agents';
 import { graphAdapter } from '../graph';
-import { memoryReadableBy, memoryStore } from '../memory';
+import { memoryCaseTenant, memoryReadableBy, memoryStore } from '../memory';
 import { noteCredentialUse, secretFor } from './credentials';
 import { OutboundRefused, fetchOutbound } from './outbound';
 
@@ -93,6 +93,7 @@ async function runRetrieve(input: NodeHandlerInput, ctx: HandlerContext): Promis
       subjects: [text],
       now: new Date().toISOString(),
       tenants: memoryReadableBy(ctx.tenantId),
+      caseTenant: memoryCaseTenant,
       limit: limit ?? 20,
     });
     return { retrieved: result.facts, retrievedFrom: from, count: result.facts.length };

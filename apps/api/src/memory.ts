@@ -1,4 +1,4 @@
-import { firstFirm } from '@realytica/shared';
+import { firmOf, firstFirm } from '@realytica/shared';
 import type { MemoryFact } from '@realytica/shared';
 import { PersistedMemoryStore, type MemoryPersistence } from '@realytica/agents';
 import { store } from './store';
@@ -47,6 +47,17 @@ export const memoryStore = new PersistedMemoryStore(persistence);
  * single-workspace install those facts are plainly theirs, and on a shared one
  * they are plainly not everyone's.
  */
+/**
+ * The firm a project that taught memory is in now, for recall to go by
+ * (`MemoryQuery.caseTenant`): a project moved to another firm is that firm's
+ * to recall from at once, on every instance, whatever tag its facts were
+ * learned under. Undefined for a project this instance does not hold.
+ */
+export function memoryCaseTenant(caseId: string): string | null | undefined {
+  const project = (store.data.projects ?? []).find((held) => held.id === caseId);
+  return project ? (firmOf(project, store.data.tenants) ?? null) : undefined;
+}
+
 export function memoryReadableBy(tenantId: string | undefined): (string | null)[] {
   const first = firstFirm(store.data.tenants);
   if (!tenantId) return [null];

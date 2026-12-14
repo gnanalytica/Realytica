@@ -393,6 +393,16 @@ describe('moving a project to another firm', () => {
     assert.equal((await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: sukruti } })).status, 200);
   });
 
+  it('is recalled by the firm a project is in now even where a fact still carries the old tag, as on an instance that has not reloaded memory (RLDI-1)', async () => {
+    const { memoryStore, memoryReadableBy, memoryCaseTenant } = await import('../apps/api/src/memory');
+    const now = new Date().toISOString();
+    // Learned under the firm it was in, and never retagged on this instance.
+    await memoryStore.assert({ scope: 'locality', subject: 'locality:lake-road-stale', subjectLabel: 'Lake Road (stale)', predicate: 'guidance_rate', object: '9100', validFrom: now, assertedAt: now, tenantId: firmOne, sourceCaseId: lake, confidence: 0.9 });
+    const recalled = async (firm: string) => (await memoryStore.query({ subjects: ['locality:lake-road-stale'], now, tenants: memoryReadableBy(firm), caseTenant: memoryCaseTenant })).facts.length;
+    assert.equal(await recalled(sukruti), 1, 'the firm it is in');
+    assert.equal(await recalled(firmOne), 0, 'not the firm it left');
+  });
+
   it('does not give an owner already in another firm the phone they carry there: it may have been written there by somebody else (RLSEC-3)', async () => {
     const res = await call('POST', '/api/operator/firms', { token: op(), body: { name: 'Third Firm', ownerEmail: 'op@runs.example' } });
     assert.equal(res.status, 201);

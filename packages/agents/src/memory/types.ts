@@ -165,6 +165,13 @@ export interface MemoryQuery {
    * what no recall on behalf of a signed-in person should ever be.
    */
   tenants?: readonly (string | null)[];
+  /**
+   * The workspace a case belongs to now, where the caller knows it: a fact
+   * is taken as that workspace's whatever it was tagged when learned, so a
+   * case moved to another firm is recalled by the firm it is in. Undefined
+   * for a case it does not know, whose facts keep their tag.
+   */
+  caseTenant?: (caseId: string) => string | null | undefined;
   /** Knowledge time. Defaults to `now`. */
   asOf?: string;
   /** World time. Defaults to `asOf`, which defaults to `now`. */

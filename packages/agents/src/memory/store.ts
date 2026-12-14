@@ -376,7 +376,10 @@ export class MemoryLedger {
       // Another workspace's knowledge is out of scope for the same reason and
       // in the same place: it is not an omission this reader needs counted,
       // it is not theirs to be told about at all.
-      if (q.tenants && !q.tenants.includes(f.tenantId ?? null)) continue;
+      if (q.tenants) {
+        const now = q.caseTenant?.(f.sourceCaseId);
+        if (!q.tenants.includes(now !== undefined ? now : (f.tenantId ?? null))) continue;
+      }
       // Knowledge time: not yet asserted at `asOf` means it does not exist yet.
       if (timeOf(f.assertedAt, 0) > asOfMs) continue;
       if (f.confidence < minConfidence) continue;

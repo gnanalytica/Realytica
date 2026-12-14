@@ -47,6 +47,7 @@ export async function recallForProject(
     // the failure would be invisible — a prompt with one extra locality
     // observation in it looks exactly like a prompt without one.
     tenants: opts.tenants ?? [project.tenantId ?? null],
+    ...(opts.caseTenant ? { caseTenant: opts.caseTenant } : {}),
     now: opts.now,
     asOf: opts.asOf,
     validAt: opts.validAt,
