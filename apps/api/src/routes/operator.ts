@@ -18,6 +18,7 @@ import { principalOf } from '../auth/middleware';
 import { isNamedOperator } from '../auth/operator';
 import { membershipIdFor } from '../auth/membership-id';
 import { changeFc } from '../fc/documents';
+import { memoryStore } from '../memory';
 import { phoneFor, setPersonPhone } from './members';
 import { notePhoneChange } from '../phone-change';
 
@@ -230,7 +231,8 @@ async function syncDirty(tenantIds: string[]): Promise<void> {
  * taken off and named in the answer, for the new firm to set. The team list is
  * kept as it is; the people on it who are not in the new firm are named in
  * the answer and on the project's trail, for the new firm to invite or take
- * off. Both firms' Field Companion snapshots are sent again.
+ * off. What the project taught memory is the new firm's to recall, and no
+ * longer the old one's. Both firms' Field Companion snapshots are sent again.
  */
 operatorRouter.post('/projects/:id/move', async (req, res) => {
   const me = principalOf(req);
@@ -325,6 +327,8 @@ operatorRouter.post('/projects/:id/move', async (req, res) => {
     }
     throw err;
   }
+  // What the project taught memory goes with it: recalled by the firm it is now in, and no longer by the one it left.
+  await memoryStore.retag([project.id], to.id).catch((err: Error) => console.warn(`[operator] could not move what ${project.reference} taught memory to ${to.name}: ${err.message}`));
   await syncDirty([from, to.id].filter((id): id is string => Boolean(id))).catch((err: Error) => console.warn(`[operator] could not mark Field Companion sync stale: ${err.message}`));
   console.log(`[operator] ${me.email} moved ${project.reference} from ${fromName} to ${to.name}`);
   res.json({

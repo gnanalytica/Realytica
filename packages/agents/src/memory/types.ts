@@ -298,6 +298,13 @@ export interface MemoryStore {
    */
   forget(caseIds: readonly string[]): Promise<number>;
 
+  /**
+   * Say that what these cases taught is now this workspace's, and answer how
+   * many facts moved. For a project moved to another firm: what it taught
+   * goes with it, and is no longer recalled by the firm it left.
+   */
+  retag(caseIds: readonly string[], tenantId: string): Promise<number>;
+
   /** Forget everything. Used by the demo reset, not by ordinary operation. */
   clear(): Promise<void>;
 }

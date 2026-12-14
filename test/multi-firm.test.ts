@@ -327,6 +327,25 @@ describe('moving a project to another firm', () => {
     assert.equal((await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: 'tnt_nowhere' } })).status, 404);
   });
 
+  it('takes what the project taught memory with it: recalled by the firm it is now in, not by the one it left (RLDI-1)', async () => {
+    const { memoryStore, memoryReadableBy } = await import('../apps/api/src/memory');
+    const now = new Date().toISOString();
+    await memoryStore.assert({ scope: 'locality', subject: 'locality:lake-road-moved', subjectLabel: 'Lake Road (moved)', predicate: 'guidance_rate', object: '9000', validFrom: now, assertedAt: now, tenantId: sukruti, sourceCaseId: lake, confidence: 0.9 });
+    const recalled = async (firm: string) => (await memoryStore.query({ subjects: ['locality:lake-road-moved'], now, tenants: memoryReadableBy(firm) })).facts.length;
+    assert.equal(await recalled(sukruti), 1);
+    assert.equal(await recalled(firmOne), 0);
+
+    const moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.equal(await recalled(firmOne), 1, 'the firm it is in now recalls it');
+    assert.equal(await recalled(sukruti), 0, 'the firm it left does not');
+    const { store } = await import('../apps/api/src/store');
+    assert.ok(store.data.memory?.some((fact) => fact.sourceCaseId === lake && fact.tenantId === firmOne), 'and that is written');
+
+    // Back where the rest of this file expects it.
+    assert.equal((await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: sukruti } })).status, 200);
+  });
+
   it('does not give an owner already in another firm the phone they carry there: it may have been written there by somebody else (RLSEC-3)', async () => {
     const res = await call('POST', '/api/operator/firms', { token: op(), body: { name: 'Third Firm', ownerEmail: 'op@runs.example' } });
     assert.equal(res.status, 201);

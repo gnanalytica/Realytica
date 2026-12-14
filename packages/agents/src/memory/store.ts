@@ -235,6 +235,18 @@ export class MemoryLedger {
     this.byId = new Map();
   }
 
+  /** See `MemoryStore.retag`. */
+  retag(caseIds: readonly string[], tenantId: string): number {
+    const moved = new Set(caseIds);
+    let n = 0;
+    for (const fact of this.facts) {
+      if (!moved.has(fact.sourceCaseId) || fact.tenantId === tenantId) continue;
+      fact.tenantId = tenantId;
+      n += 1;
+    }
+    return n;
+  }
+
   /** See `MemoryStore.forget`: erasure, which is not supersession. */
   forget(caseIds: readonly string[]): number {
     const drop = new Set(caseIds);
@@ -461,6 +473,10 @@ export class InMemoryMemoryStore implements MemoryStore {
     return this.ledger.forget(caseIds);
   }
 
+  async retag(caseIds: readonly string[], tenantId: string): Promise<number> {
+    return this.ledger.retag(caseIds, tenantId);
+  }
+
   async clear(): Promise<void> {
     this.ledger.clear();
   }
@@ -575,6 +591,13 @@ export class PersistedMemoryStore implements MemoryStore {
     // an erasure is durable when the write never happened.
     await this.persist();
     return gone;
+  }
+
+  async retag(caseIds: readonly string[], tenantId: string): Promise<number> {
+    await this.ready();
+    const moved = this.ledger.retag(caseIds, tenantId);
+    if (moved > 0) await this.persist();
+    return moved;
   }
 
   async clear(): Promise<void> {
