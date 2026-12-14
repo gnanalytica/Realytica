@@ -114,6 +114,7 @@ describe('adding a second firm', () => {
   let ashasProject = '';
   let ashasNames: string[] = [];
   let firmTwo = '';
+  let legacyId = '';
 
   before(async () => {
     delete process.env.REALYTICA_OPERATORS;
@@ -128,6 +129,7 @@ describe('adding a second firm', () => {
     const { createProject } = await import('@realytica/shared');
     const legacy = createProject({ name: 'Written before firms', type: 'residential', location: 'Yelahanka', city: 'Bengaluru' }, 'RYT-0900');
     delete legacy.tenantId;
+    legacyId = legacy.id;
     store.data.projects!.push(legacy);
     await store.save();
     ashasNames = ((await call('GET', '/api/projects', { token: asha() })).body as Array<{ name: string }>).map((p) => p.name).sort();
@@ -141,6 +143,25 @@ describe('adding a second firm', () => {
   it('is not offered to the owner of the only firm unless they are named as an operator', async () => {
     const res = await call('POST', '/api/operator/firms', { token: asha(), body: { name: 'Firm Two', ownerEmail: 'ravi@firm-two.in' } });
     assert.equal(res.status, 404);
+  });
+
+  it('is not made while a project cannot be read, so none is left naming no firm (RLDI-10)', async () => {
+    process.env.REALYTICA_OPERATORS = 'asha@firm-one.in';
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const { store } = await import('../apps/api/src/store');
+    const real = storageAdapter.getDocumentVersioned.bind(storageAdapter);
+    storageAdapter.getDocumentVersioned = async (...args: Parameters<typeof real>) => {
+      if (args[0] === legacyId) throw new Error('storage did not answer');
+      return real(...args);
+    };
+    let res: { status: number; body: unknown };
+    try {
+      res = await call('POST', '/api/operator/firms', { token: asha(), body: { name: 'Firm Two', ownerEmail: 'ravi@firm-two.in' } });
+    } finally {
+      storageAdapter.getDocumentVersioned = real;
+    }
+    assert.equal(res.status, 503, JSON.stringify(res.body));
+    assert.equal((store.data.tenants ?? []).length, 1, 'no second firm');
   });
 
   it('is made by a named operator, with its first owner invited by email', async () => {

@@ -4,10 +4,10 @@
  * Field Companion files suggestions for somebody else to accept.
  */
 
-import { decidesIn, type DdProject } from '@realytica/shared';
+import type { DdProject } from '@realytica/shared';
 import { liveLinks } from './documents';
 import { queueNotices, type FcNotice } from './outbox';
-import { firmPeople, firmProjects, freshFirm, seatOf, type FcPerson } from './people';
+import { decidesOn, firmPeople, firmProjects, freshFirm, seatOf, type FcPerson } from './people';
 import { clip, projectUrl } from './shape';
 import { suggestionsFor, type FcSuggestion } from './suggestions';
 
@@ -22,11 +22,11 @@ function noticeOf(project: DdProject, waiting: readonly FcSuggestion[]): FcNotic
   };
 }
 
-/** What each person with a phone may accept on a project, by their own copy of it. */
+/** What each person with a phone may accept on a project, by their own copy of it. Nothing for somebody who may write nothing there: a viewer, or a read-only grant. */
 function waitingFor(person: FcPerson, project: DdProject, now: Date): FcSuggestion[] {
   const seat = seatOf(person, project, now);
   if (!seat) return [];
-  return suggestionsFor(seat.view, decidesIn(project, { email: person.email, workspaceRole: person.firmRole }));
+  return suggestionsFor(seat.view, decidesOn(person, project, seat));
 }
 
 /** The daily notice, for every linked firm. One a day for each person and project: the day is in its id. */

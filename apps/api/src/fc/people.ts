@@ -14,18 +14,21 @@
  * A `g:` reference is the person's, not the grant's: what they reach is every
  * project their live grants open, the same as when they sign in. A reference
  * is accepted only while the record it names is in the linked firm and still
- * carries the phone the call says, and, for a `g:`, while the person holds a
- * live grant or a membership there; a grant of theirs that has ended still
- * names them, as it did before it ended.
+ * carries the phone the call says, and while the person is a member of the
+ * firm: somebody taken out of it is turned away here as on the web, whatever
+ * grants they still hold. A grant of theirs that has ended still names them,
+ * as it did before it ended.
  */
 
 import {
+  decidesIn,
   grantHasExpired,
   projectView,
   reachesEveryProject,
   sameEmail,
   soleFirm,
   type DdProject,
+  type MayDecide,
   type Membership,
   type Principal,
   type ProjectGrant,
@@ -59,28 +62,29 @@ export function firmPeople(tenantId: string, now = new Date()): FcPerson[] {
   const members = (store.data.memberships ?? []).filter((member) => member.tenantId === tenantId);
   const every = grantsOf(tenantId);
   const grants = every.filter((grant) => !grantHasExpired(grant, now));
-  const emails = new Map<string, string>();
-  for (const row of [...members, ...grants]) if (!emails.has(fold(row.email))) emails.set(fold(row.email), row.email);
+  const emails = new Set([...members, ...grants].map((row) => fold(row.email)));
   const out: FcPerson[] = [];
-  for (const [key, email] of emails) {
+  for (const key of emails) {
     const membership = members.find((member) => fold(member.email) === key);
+    // Out of the firm is out of Field Companion too: the web turns away anybody with no membership, whatever grants they still hold.
+    if (!membership) continue;
     const held = grants.filter((grant) => fold(grant.email) === key);
-    const firmRole: WorkspaceRole = membership?.role ?? 'collaborator';
+    const firmRole: WorkspaceRole = membership.role;
     // Named by the earliest grant with a phone, ended ones included, so the reference outlives that grant. The phone itself is read off a live one.
     const live = held.find((grant) => grant.phone);
     const withPhone = live ? every.find((grant) => fold(grant.email) === key && grant.phone === live.phone) : undefined;
-    const memberRef = membership?.phone && (firmRole !== 'collaborator' || !withPhone);
-    const phone = memberRef ? membership!.phone : live?.phone;
+    const memberRef = membership.phone && (firmRole !== 'collaborator' || !withPhone);
+    const phone = memberRef ? membership.phone : live?.phone;
     if (!phone) continue;
     out.push({
-      ref: memberRef ? `m:${membershipIdOf(membership!)}` : `g:${withPhone!.id}`,
+      ref: memberRef ? `m:${membershipIdOf(membership)}` : `g:${withPhone!.id}`,
       tenantId,
-      email: membership?.email ?? email,
-      ...(membership?.name ? { name: membership.name } : {}),
+      email: membership.email,
+      ...(membership.name ? { name: membership.name } : {}),
       phone,
       firmRole,
       professionalRole: held.find((grant) => grant.professionalRole)?.professionalRole ?? null,
-      ...(membership ? { membership } : {}),
+      membership,
       grants: held,
     });
   }
@@ -164,4 +168,22 @@ export function seatOf(person: FcPerson, project: DdProject, now = new Date()): 
 export async function freshFirm(tenantId: string): Promise<void> {
   await store.syncIndex().catch(() => undefined);
   await Promise.all(firmProjects(tenantId).map((project) => store.syncProject(project.id).catch(() => undefined)));
+}
+
+/**
+ * Whether a person may change anything on a project, as the web's write
+ * gate has it (`assertMayWrite`, `needs('write')`): not a viewer of the firm,
+ * and for somebody working from a grant, a contributor's grant. A stale team
+ * list that still names them a lead does not make them one.
+ */
+export function mayWriteOn(person: FcPerson, seat: { complete: boolean; grant?: ProjectGrant }): boolean {
+  if (seat.complete) return person.firmRole !== 'viewer';
+  return seat.grant?.role === 'contributor';
+}
+
+const DECIDES_NOTHING: MayDecide = Object.assign(() => false, {});
+
+/** Where on a project a person may accept a suggestion: nowhere for somebody who may write nothing there. */
+export function decidesOn(person: FcPerson, project: DdProject, seat: { complete: boolean; grant?: ProjectGrant }): MayDecide {
+  return mayWriteOn(person, seat) ? decidesIn(project, { email: person.email, workspaceRole: person.firmRole }) : DECIDES_NOTHING;
 }

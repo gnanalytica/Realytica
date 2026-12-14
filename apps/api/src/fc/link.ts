@@ -14,17 +14,28 @@
 import { envName } from '@realytica/agents';
 import { changeFc, liveLinkOf, readFc, type FcLink } from './documents';
 import { FC_TIMEOUT_MS, FC_URL_ENV, FcNotSet, fcBase, fcBaseRefused, postFc } from './client';
+import { queueUnlink } from './outbox';
 import { endLink, pushSync } from './sync';
 import { open, seal, sealingAvailable } from '../flows/secret-box';
 import { finishAfterReply } from '../runs/background';
 import { store } from '../store';
 
-/** `RL-` and two groups of four Crockford symbols. Case and spaces round it do not matter. */
+/** `RL-` and two groups of four Crockford symbols: the code as it is sent to Field Companion. */
 export const LINK_CODE = /^RL-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
 
+const SYMBOLS = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+
+/**
+ * A code as a person typed it, read the way Field Companion reads it: case,
+ * spaces and dashes do not matter, O is 0, and I and L are 1. The `RL`
+ * prefix is taken off only when eight symbols follow it. Sent on as
+ * `RL-XXXX-XXXX`.
+ */
 export function linkCodeOf(raw: string): string | undefined {
-  const code = raw.trim().toUpperCase();
-  return LINK_CODE.test(code) ? code : undefined;
+  let text = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (text.length === 10 && text.startsWith('RL')) text = text.slice(2);
+  text = text.replace(/O/g, '0').replace(/[IL]/g, '1');
+  return SYMBOLS.test(text) ? `RL-${text.slice(0, 4)}-${text.slice(4)}` : undefined;
 }
 
 /** What is missing on this deployment for a link to be made or used, in words, by setting name. */
@@ -136,6 +147,8 @@ export async function linkFirm(tenantId: string, rawCode: string, by: string, no
  * End a firm's link, from this side. Field Companion is told first; whatever
  * it answers (or if it does not), the link ends here: a firm that unlinks is
  * not kept linked by the other side being down. What it answered is said.
+ * Where it did not take it, it is told again from the outbox until it does,
+ * so it does not keep the firm's people, or refuse the firm's next link.
  */
 export async function unlinkFirm(tenantId: string, by: string, now = new Date()): Promise<{ ended: boolean; told: boolean }> {
   const live = await liveLinkOf(tenantId);
@@ -148,6 +161,7 @@ export async function unlinkFirm(tenantId: string, by: string, now = new Date())
   } catch {
     told = false;
   }
-  await endLink(tenantId, by, now);
+  if (!told) await queueUnlink(tenantId, live.linkId, now).catch((err: Error) => console.warn(`[fc] could not queue telling Field Companion that ${tenantId} unlinked: ${err.message}`));
+  await endLink(tenantId, live.linkId, by, now);
   return { ended: true, told };
 }

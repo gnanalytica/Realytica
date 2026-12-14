@@ -85,7 +85,7 @@ export async function pushSync(tenantId: string, opts: { force?: boolean; now?: 
     error = (err as Error).name === 'TimeoutError' ? 'Field Companion did not answer in time.' : (err as Error).message;
   }
   if (status === 401) {
-    await endLink(tenantId, 'field-companion', now);
+    await endLink(tenantId, link.linkId, 'field-companion', now);
     return 'ended';
   }
   await changeFc('fc-links', (held) => {
@@ -97,6 +97,7 @@ export async function pushSync(tenantId: string, opts: { force?: boolean; now?: 
     else {
       delete live.lastSyncError;
       live.syncHash = hash;
+      live.syncedRefs = snapshot.people.map((person) => person.ref);
     }
   });
   return error ? 'failed' : 'sent';
@@ -112,10 +113,16 @@ export async function syncChanged(now = new Date()): Promise<Record<string, Sync
   return out;
 }
 
-/** End a firm's live link here. Nothing is sent: the caller has told, or been told by, the other side. */
-export async function endLink(tenantId: string, by: string, now = new Date()): Promise<FcLink | undefined> {
+/**
+ * End one link of a firm's here: the one named, and only while it is still
+ * live. Nothing is sent: the caller has told, or been told by, the other
+ * side. Named by its id, so an answer about a link that has already ended
+ * (a call in flight while the firm unlinked and linked again) never ends the
+ * one made since.
+ */
+export async function endLink(tenantId: string, linkId: string, by: string, now = new Date()): Promise<FcLink | undefined> {
   return changeFc('fc-links', (held) => {
-    const live = held.links.find((row) => row.tenantId === tenantId && !row.endedAt);
+    const live = held.links.find((row) => row.tenantId === tenantId && row.linkId === linkId && !row.endedAt);
     if (!live) return undefined;
     live.endedAt = now.toISOString();
     live.endedBy = by;

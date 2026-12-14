@@ -165,6 +165,13 @@ export interface MemoryQuery {
    * what no recall on behalf of a signed-in person should ever be.
    */
   tenants?: readonly (string | null)[];
+  /**
+   * The workspace a case belongs to now, where the caller knows it: a fact
+   * is taken as that workspace's whatever it was tagged when learned, so a
+   * case moved to another firm is recalled by the firm it is in. Undefined
+   * for a case it does not know, whose facts keep their tag.
+   */
+  caseTenant?: (caseId: string) => string | null | undefined;
   /** Knowledge time. Defaults to `now`. */
   asOf?: string;
   /** World time. Defaults to `asOf`, which defaults to `now`. */
@@ -297,6 +304,13 @@ export interface MemoryStore {
    * project" a lie in the one direction that matters.
    */
   forget(caseIds: readonly string[]): Promise<number>;
+
+  /**
+   * Say that what these cases taught is now this workspace's, and answer how
+   * many facts moved. For a project moved to another firm: what it taught
+   * goes with it, and is no longer recalled by the firm it left.
+   */
+  retag(caseIds: readonly string[], tenantId: string): Promise<number>;
 
   /** Forget everything. Used by the demo reset, not by ordinary operation. */
   clear(): Promise<void>;

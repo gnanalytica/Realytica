@@ -315,6 +315,8 @@ export function projectView(project: DdProject, access: ProjectAccess): ProjectV
     // Proposals, drafts and orchestrator runs are the workspace thinking aloud
     // about the whole file. None of it is a collaborator's.
     chatProposals: [],
+    // What Field Companion did here by request is the firm's record of its own calls.
+    fcActs: undefined,
     // Who met and what was said at the firm's own meetings is the same.
     meetings: [],
     // A questionnaire's answers are drawn from every paper on the file, each with the paper, the page and its words:

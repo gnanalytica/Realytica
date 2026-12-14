@@ -235,6 +235,18 @@ export class MemoryLedger {
     this.byId = new Map();
   }
 
+  /** See `MemoryStore.retag`. */
+  retag(caseIds: readonly string[], tenantId: string): number {
+    const moved = new Set(caseIds);
+    let n = 0;
+    for (const fact of this.facts) {
+      if (!moved.has(fact.sourceCaseId) || fact.tenantId === tenantId) continue;
+      fact.tenantId = tenantId;
+      n += 1;
+    }
+    return n;
+  }
+
   /** See `MemoryStore.forget`: erasure, which is not supersession. */
   forget(caseIds: readonly string[]): number {
     const drop = new Set(caseIds);
@@ -364,7 +376,10 @@ export class MemoryLedger {
       // Another workspace's knowledge is out of scope for the same reason and
       // in the same place: it is not an omission this reader needs counted,
       // it is not theirs to be told about at all.
-      if (q.tenants && !q.tenants.includes(f.tenantId ?? null)) continue;
+      if (q.tenants) {
+        const now = q.caseTenant?.(f.sourceCaseId);
+        if (!q.tenants.includes(now !== undefined ? now : (f.tenantId ?? null))) continue;
+      }
       // Knowledge time: not yet asserted at `asOf` means it does not exist yet.
       if (timeOf(f.assertedAt, 0) > asOfMs) continue;
       if (f.confidence < minConfidence) continue;
@@ -459,6 +474,10 @@ export class InMemoryMemoryStore implements MemoryStore {
 
   async forget(caseIds: readonly string[]): Promise<number> {
     return this.ledger.forget(caseIds);
+  }
+
+  async retag(caseIds: readonly string[], tenantId: string): Promise<number> {
+    return this.ledger.retag(caseIds, tenantId);
   }
 
   async clear(): Promise<void> {
@@ -575,6 +594,13 @@ export class PersistedMemoryStore implements MemoryStore {
     // an erasure is durable when the write never happened.
     await this.persist();
     return gone;
+  }
+
+  async retag(caseIds: readonly string[], tenantId: string): Promise<number> {
+    await this.ready();
+    const moved = this.ledger.retag(caseIds, tenantId);
+    if (moved > 0) await this.persist();
+    return moved;
   }
 
   async clear(): Promise<void> {

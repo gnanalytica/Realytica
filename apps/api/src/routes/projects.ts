@@ -254,7 +254,7 @@ import { reviewCard } from '../proposal-review';
  * decision they take with the first bill in front of them.
  */
 const PHOTO_READ_CAP = 12;
-import { memoryReadableBy, memoryStore } from '../memory';
+import { memoryCaseTenant, memoryReadableBy, memoryStore } from '../memory';
 import { gatherChatSides, pullWebForProject } from '../project-chat-sides';
 import { ensureIdentitySiteContext, projectSiteQuery, refreshSiteContextIfMoved } from '../site-context';
 import { beginRun, listRuns } from '../runs/journal';
@@ -1771,6 +1771,7 @@ projectsRouter.post('/:projectId/chat', asChatMessage, async (req, res) => {
         const recall = await recallForProject(memoryStore, canvas, {
           now: new Date().toISOString(),
           tenants: memoryReadableBy(project.tenantId),
+          caseTenant: memoryCaseTenant,
         });
         memoryText = renderMemoryForPrompt(recall);
       } catch {

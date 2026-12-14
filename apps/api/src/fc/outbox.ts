@@ -11,6 +11,10 @@
  * good (400, 404, 409, 410, 413, 422) is not tried again. A 401 means it holds
  * no such link any more: the link ends here too.
  *
+ * A link ended here goes through the same outbox: Field Companion is told
+ * with a signed `/unlink` and body `{}`, by that link's own secret, tried
+ * again until it takes it (`queueUnlink`).
+ *
  * Kinds as the contract names them. A notice of a kind the contract does not
  * name goes as the nearest: a paper owed now in hand as `paper_filed`, a reply
  * to a request as `request_answered`, a period due as `alert`, and an alert
@@ -30,7 +34,7 @@ import { changeFc, liveLinkOf, readFc, type FcNoticeKind, type FcOutboxEvent } f
 import { FC_TIMEOUT_MS, FC_URL_ENV, postFc } from './client';
 import { firmPeople, type FcPerson } from './people';
 import { appUrl, clip, projectUrl } from './shape';
-import { endLink } from './sync';
+import { endLink, pushSync } from './sync';
 import { open } from '../flows/secret-box';
 import { finishAfterReply } from '../runs/background';
 import { store } from '../store';
@@ -174,27 +178,10 @@ export async function deliverOutbox(opts: { now?: Date; only?: ReadonlySet<strin
   const now = opts.now ?? new Date();
   const counts = { sent: 0, failed: 0, gaveUp: 0 };
   const due = (await readFc('fc-outbox')).events.filter((event) => event.status === 'pending' && (opts.only ? opts.only.has(event.eventId) : Date.parse(event.nextAttemptAt ?? event.createdAt) <= now.getTime()));
-  const ended = new Set<string>();
+  const synced = new Set<string>();
   for (const event of due) {
-    const link = ended.has(event.tenantId) ? undefined : await liveLinkOf(event.tenantId);
-    let outcome: Pick<FcOutboxEvent, 'status' | 'lastStatus' | 'lastError'>;
-    if (!link || !event.body) outcome = { status: 'gave_up', lastError: 'The firm is no longer linked to Field Companion.' };
-    else {
-      let status = 0;
-      let error: string | undefined;
-      try {
-        status = (await postFc('/webhooks/realytica/event', JSON.parse(event.body), { link: { linkId: link.linkId, secret: open(link.secret) }, timeoutMs: FC_TIMEOUT_MS.event })).status;
-      } catch (err) {
-        error = (err as Error).name === 'TimeoutError' ? 'Field Companion did not answer in time.' : (err as Error).message;
-      }
-      if (status >= 200 && status < 300) outcome = { status: 'sent', lastStatus: status };
-      else if (status === 401) {
-        ended.add(event.tenantId);
-        await endLink(event.tenantId, 'field-companion', now);
-        outcome = { status: 'gave_up', lastStatus: status, lastError: 'Field Companion holds no such link any more.' };
-      } else if (FC_FINAL.has(status)) outcome = { status: 'failed', lastStatus: status, lastError: `Field Companion refused it (${status}).` };
-      else outcome = { status: event.attempts + 1 >= FC_EVENT_TRIES ? 'gave_up' : 'pending', ...(status ? { lastStatus: status } : {}), lastError: clip(error ?? `Field Companion answered ${status}.`) };
-    }
+    const tried = event.kind === 'unlink' ? await deliverUnlink(event) : await deliverNotice(event, now, synced);
+    const outcome: Outcome = tried.status === 'pending' && event.attempts + 1 >= FC_EVENT_TRIES ? { ...tried, status: 'gave_up' } : tried;
     await changeFc('fc-outbox', (doc) => {
       const held = doc.events.find((row) => row.eventId === event.eventId);
       if (!held || held.status !== 'pending') return;
@@ -215,4 +202,75 @@ export async function deliverOutbox(opts: { now?: Date; only?: ReadonlySet<strin
     else if (outcome.status === 'gave_up') counts.gaveUp += 1;
   }
   return counts;
+}
+
+type Outcome = Pick<FcOutboxEvent, 'status' | 'lastStatus' | 'lastError'>;
+
+/** Field Companion's answer to one try, as the outbox keeps it: sent, refused for good, or to be tried again. */
+async function tryPost(path: string, body: unknown, link: { linkId: string; secret: string }, done: (status: number) => Outcome | undefined): Promise<Outcome> {
+  let status = 0;
+  let error: string | undefined;
+  try {
+    status = (await postFc(path, body, { link: { linkId: link.linkId, secret: open(link.secret) }, timeoutMs: FC_TIMEOUT_MS.event })).status;
+  } catch (err) {
+    error = (err as Error).name === 'TimeoutError' ? 'Field Companion did not answer in time.' : (err as Error).message;
+  }
+  const decided = status ? done(status) : undefined;
+  if (decided) return decided;
+  if (status >= 200 && status < 300) return { status: 'sent', lastStatus: status };
+  if (FC_FINAL.has(status)) return { status: 'failed', lastStatus: status, lastError: `Field Companion refused it (${status}).` };
+  return { status: 'pending', ...(status ? { lastStatus: status } : {}), lastError: clip(error ?? `Field Companion answered ${status}.`) };
+}
+
+/**
+ * A link ended here, told to Field Companion: signed with that link's own
+ * secret, body `{}`. Until it takes it, Field Companion keeps the link and
+ * the firm's people, and refuses a new link as "already linked". A 401 is
+ * Field Companion holding no such link: told, in effect.
+ */
+async function deliverUnlink(event: FcOutboxEvent): Promise<Outcome> {
+  const link = (await readFc('fc-links')).links.find((row) => row.linkId === event.linkId && row.tenantId === event.tenantId);
+  if (!link) return { status: 'gave_up', lastError: 'The link is no longer on record.' };
+  return tryPost('/webhooks/realytica/unlink', {}, link, (status) => (status === 401 ? { status: 'sent', lastStatus: status } : undefined));
+}
+
+/**
+ * A notice, over the firm's live link. A 401 means Field Companion holds no
+ * such link any more: that link ends here too.
+ *
+ * Field Companion answers 200 to a notice for somebody its roster does not
+ * hold yet, and drops it. So a notice for anybody the last snapshot it took
+ * did not name (a phone added a moment ago) first has the firm's snapshot
+ * sent, once a run.
+ */
+async function deliverNotice(event: FcOutboxEvent, now: Date, synced: Set<string>): Promise<Outcome> {
+  let link = await liveLinkOf(event.tenantId);
+  if (!link || !event.body) return { status: 'gave_up', lastError: 'The firm is no longer linked to Field Companion.' };
+  const body = JSON.parse(event.body) as { recipients?: string[] };
+  if (!synced.has(event.tenantId) && (body.recipients ?? []).some((ref) => !link!.syncedRefs?.includes(ref))) {
+    synced.add(event.tenantId);
+    await pushSync(event.tenantId, { force: true, now }).catch((err: Error) => console.warn(`[fc] could not send ${event.tenantId}'s snapshot ahead of a notice: ${err.message}`));
+    link = await liveLinkOf(event.tenantId);
+    if (!link) return { status: 'gave_up', lastError: 'The firm is no longer linked to Field Companion.' };
+  }
+  const outcome = await tryPost('/webhooks/realytica/event', body, link, (status) =>
+    status === 401 ? { status: 'gave_up', lastStatus: status, lastError: 'Field Companion holds no such link any more.' } : undefined,
+  );
+  // That link, and no other: the firm may have linked again since this was sent.
+  if (outcome.lastStatus === 401) await endLink(event.tenantId, link.linkId, 'field-companion', now);
+  return outcome;
+}
+
+/**
+ * Queue the news that a firm's link ended here, for Field Companion to be
+ * told again and again until it takes it. One a link: queued twice, it is
+ * the same.
+ */
+export async function queueUnlink(tenantId: string, linkId: string, now = new Date()): Promise<void> {
+  const eventId = fcEventId('unlink', tenantId, linkId);
+  await changeFc('fc-outbox', (doc) => {
+    if (doc.events.some((event) => event.eventId === eventId)) return;
+    doc.events.push({ eventId, tenantId, kind: 'unlink', linkId, createdAt: now.toISOString(), attempts: 1, status: 'pending', nextAttemptAt: new Date(now.getTime() + BACKOFF_MS[0]!).toISOString(), body: '{}' });
+    prune(doc.events, now);
+  });
 }

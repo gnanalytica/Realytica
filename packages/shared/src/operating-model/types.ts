@@ -3115,8 +3115,22 @@ export interface DdProject {
   outgoing?: import('./outgoing').OutgoingDraft[];
   /** Who was told of what was filed, accepted or answered, and who has quieted the project. See `tell.ts`. */
   tell?: import('./tell').TellState;
+  /**
+   * What Field Companion's `say` and `decide` did here, by request, for a
+   * week: written with the change itself, so the same request done again on
+   * any instance (its answer lost after the write) answers what it did the
+   * first time and does nothing twice. Withheld from a grant's copy.
+   */
+  fcActs?: FcActDone[];
   createdAt: string;
   updatedAt: string;
+}
+
+/** One request of Field Companion's done on a project: `fca_` and a hash of the firm, the person and the request id. */
+export interface FcActDone {
+  id: string;
+  at: string;
+  answer: unknown;
 }
 
 export interface ProjectSummary {

@@ -20,15 +20,15 @@
 import { randomUUID } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { decidesIn, type Principal } from '@realytica/shared';
+import type { Principal } from '@realytica/shared';
 import { withPrincipal } from '../auth/current';
 import { ensureFirmFields } from '../firm-fields';
 import { CredentialKeyMissing, CredentialUnreadable, open } from '../flows/secret-box';
 import { rateLimit } from '../http/hardening';
 import { ActRefused, actDecide, actPhoto, actRegister, actSay, actSiteLog, type ActSeat, type FcPhoto } from '../fc/act';
 import { FcStoreUnreadable, changeFc, readFc, type FcAct, type FcLink } from '../fc/documents';
-import { fcPrincipal, firmProjects, freshFirm, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
-import { askAnswer, costAnswer, departmentsOf, meAnswer, noCostReport, milestonesAnswer, papersOwedAnswer, personName, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
+import { decidesOn, fcPrincipal, firmProjects, freshFirm, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
+import { askAnswer, costAnswer, identifiedAnswer, meAnswer, noCostReport, milestonesAnswer, papersOwedAnswer, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
 import { FC_HEADER, verifyFc } from '../fc/sign';
 import { endLink, pushSync } from '../fc/sync';
 import { queueFiledWaiting } from '../fc/waiting';
@@ -159,7 +159,7 @@ async function seatOn(res: Response | null, called: Called, projectId: string, f
     if (res) notFound(res);
     return undefined;
   }
-  return { person: called.person, project, view: seat.view, complete: seat.complete, ...(seat.grant ? { grant: seat.grant } : {}), mayDecide: decidesIn(project, { email: called.person.email, workspaceRole: called.person.firmRole }) };
+  return { person: called.person, project, view: seat.view, complete: seat.complete, ...(seat.grant ? { grant: seat.grant } : {}), mayDecide: decidesOn(called.person, project, seat) };
 }
 
 /* ==================================================================== */
@@ -176,14 +176,7 @@ fcRouter.post('/identify', async (req, res) => {
   await freshFirm(link.tenantId);
   const people = peopleByPhone(link.tenantId, parsed.data.phone).map((person) => {
     const ids = new Set(projectIdsOf(person));
-    return {
-      ref: person.ref,
-      name: personName(person),
-      firmRole: person.firmRole,
-      projects: firmProjects(link.tenantId)
-        .filter((project) => ids.has(project.id))
-        .map((project) => ({ id: project.id, name: project.name, departments: departmentsOf(project, person) })),
-    };
+    return identifiedAnswer(person, firmProjects(link.tenantId).filter((project) => ids.has(project.id)));
   });
   res.json({ people });
 });
@@ -213,7 +206,7 @@ fcRouter.post(
       }
       const project = (store.data.projects ?? []).find((held) => held.id === id);
       const seat = project ? seatOf(called.person, project, called.now) : undefined;
-      if (project && seat) seats.push({ person: called.person, project, view: seat.view, mayDecide: decidesIn(project, { email: called.person.email, workspaceRole: called.person.firmRole }) });
+      if (project && seat) seats.push({ person: called.person, project, view: seat.view, mayDecide: decidesOn(called.person, project, seat) });
     }
     res.json(workAnswer(seats, called.now));
   }),
@@ -249,6 +242,14 @@ fcRouter.post('/ask', read(onProject.extend({ question: z.string().trim().min(1)
 /* ==================================================================== */
 
 const ACT_KEPT_MS = 7 * 86_400_000;
+
+/**
+ * The site log's limits as Field Companion's own checks have them, so what it
+ * lets a person say is never refused here, every retry alike: weather up to
+ * 100 characters, and up to 100,000 people. Written in the contract.
+ */
+const SITE_LOG_WEATHER_MOST = 100;
+const SITE_LOG_MANPOWER_MOST = 100_000;
 const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const SEVERITY = z.enum(['low', 'medium', 'high', 'critical']);
 
@@ -271,8 +272,8 @@ const actSchema = z.discriminatedUnion('op', [
     projectId: PROJECT_ID,
     date: DAY,
     text: z.string().trim().min(1).max(4000),
-    manpower: z.union([z.number().int().min(0).max(5000), z.array(z.object({ trade: z.string().trim().min(1).max(60), count: z.number().int().min(0).max(5000) })).max(40)]).optional(),
-    weather: z.string().trim().max(80).optional(),
+    manpower: z.union([z.number().int().min(0).max(SITE_LOG_MANPOWER_MOST), z.array(z.object({ trade: z.string().trim().min(1).max(60), count: z.number().int().min(0).max(SITE_LOG_MANPOWER_MOST) })).max(40)]).optional(),
+    weather: z.string().trim().max(SITE_LOG_WEATHER_MOST).optional(),
     readings: z.array(z.object({ milestoneId: z.string().max(80), percent: z.number().min(0).max(100) })).max(60).optional(),
     photoRefs: z.array(z.string().max(80)).max(20).optional(),
   }),
@@ -336,6 +337,43 @@ async function releaseAct(key: string, claim: string): Promise<void> {
   }).catch((err: Error) => console.warn(`[fc] could not give back request ${key}: ${err.message}`));
 }
 
+/**
+ * Save an act's project. A conflict on another project, or on the workspace
+ * document, is not this act's: its own project was written, and it stands.
+ */
+async function saveOwn(projectId: string): Promise<void> {
+  try {
+    await store.save();
+  } catch (err) {
+    if (err instanceof StoreConflict && err.wrote(projectId)) {
+      console.warn(`[fc] an act on ${projectId} was written; the save was refused elsewhere: ${err.message}`);
+      return;
+    }
+    throw err;
+  }
+}
+
+/** How many times the answer to a request is tried to be kept, and the wait before each: the act behind it is already written. */
+const KEEP_ATTEMPTS = 5;
+
+async function keepAnswer(key: string, act: FcAct): Promise<boolean> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await changeFc('fc-acts', (doc) => {
+        doc.acts = doc.acts.filter((held) => held.key !== key);
+        doc.acts.push(act);
+      });
+      return true;
+    } catch (err) {
+      if (!(err instanceof FcStoreUnreadable) || attempt + 1 >= KEEP_ATTEMPTS) {
+        console.warn(`[fc] could not keep the answer to ${key}: ${(err as Error).message}`);
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** attempt));
+    }
+  }
+}
+
 fcRouter.post(
   '/act',
   asPerson(actSchema, async (_req, res, called, body) => {
@@ -370,6 +408,8 @@ fcRouter.post(
       let answer: unknown;
       let photo: FcPhoto | undefined;
       let filed: ReturnType<typeof actSay>['suggested'] = [];
+      /** The `updatedAt` this act put on the project: what a failed write puts back, only while it is still this act's. */
+      let actAt: string | undefined;
       try {
         if (body.op === 'photo') {
           const made = await actPhoto(actSeat, body);
@@ -380,8 +420,8 @@ fcRouter.post(
           else if (body.op === 'say') ({ answer, suggested: filed } = actSay(actSeat, body.text));
           else if (body.op === 'decide') answer = actDecide(actSeat, body.decisions);
           else ({ answer, suggested: filed } = actRegister(actSeat, body, claimed.photos));
-          seat.project.updatedAt = new Date().toISOString();
-          await store.save();
+          actAt = seat.project.updatedAt = new Date().toISOString();
+          await saveOwn(body.projectId);
           // Written: from here the request is not given back, so a retry while its answer is not kept does not do it twice.
           claim = undefined;
         }
@@ -391,14 +431,25 @@ fcRouter.post(
           await store.pullFresh(body.projectId).catch(() => undefined);
           return unkept(409, { error: 'conflict', detail: err.message });
         }
-        if (!(err instanceof ActRefused)) throw err;
+        if (!(err instanceof ActRefused)) {
+          // Not written, for another reason: the change is dropped here too, so no later save writes it behind a 500.
+          // Whatever of it did land carries the request's mark, and the same request finds it. Once another request
+          // has changed the project too, it is left, rather than drop that change: a later save may write this act
+          // then, with its mark, and the same request sent again finds it done.
+          if (body.op !== 'photo' && actAt) await store.revert(body.projectId, actAt).catch(() => false);
+          throw err;
+        }
         status = err.status;
         answer = { error: err.code, detail: err.message };
       }
-      await changeFc('fc-acts', (doc) => {
-        doc.acts = doc.acts.filter((act) => act.key !== key);
-        doc.acts.push({ key, at: called.now.toISOString(), status, answer, ...(photo ? { photo } : {}) } satisfies FcAct);
-      });
+      // Tried until it is kept: a request whose answer is not kept is held "working" for minutes, then done again.
+      const kept = await keepAnswer(key, { key, at: called.now.toISOString(), status, answer, ...(photo ? { photo } : {}) });
+      // A photograph is found by a later entry only through its kept answer: not kept, it is given back and sent again.
+      if (!kept && photo) {
+        unavailable(res);
+        return;
+      }
+      // Anything else is answered all the same: what was done is written, and its mark on the project answers the same request again.
       claim = undefined;
       res.status(status).json(answer);
       if (filed.length) finishAfterReply(queueFiledWaiting(seat.project, called.person.tenantId, filed, called.person.email, body.requestId, called.now));
@@ -433,7 +484,7 @@ fcRouter.post('/unlink', (req, res, next) => {
     return;
   }
   const link = linkOf(req);
-  endLink(link.tenantId, 'field-companion').then(() => res.json({}), next);
+  endLink(link.tenantId, link.linkId, 'field-companion').then(() => res.json({}), next);
 });
 
 fcRouter.use((_req, res) => notFound(res));

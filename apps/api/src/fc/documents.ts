@@ -8,7 +8,8 @@
  *   deployment's credential key (`flows/secret-box.ts`), how the last sync
  *   went, and when it ended. One live link a firm.
  * - `fc-outbox.json`: the notices waiting to be posted to Field Companion,
- *   and those just sent, by their event id.
+ *   and those just sent, by their event id; and the news of a link ended
+ *   here that Field Companion has not yet taken.
  * - `fc-acts.json`: the answer to every `act`, by its request id, for seven
  *   days, so a request sent twice is answered twice and done once; and,
  *   while one is being worked on, a claim on it, so another instance given
@@ -40,6 +41,8 @@ export interface FcLink {
   lastSyncOk?: boolean;
   lastSyncError?: string;
   syncHash?: string;
+  /** The people (refs) the last snapshot Field Companion took named: a notice for anybody else waits for a snapshot first. */
+  syncedRefs?: string[];
   /** Set when the link ended, from either side. Nothing is sent or answered after. */
   endedAt?: string;
   endedBy?: string;
@@ -47,10 +50,18 @@ export interface FcLink {
 
 export type FcNoticeKind = 'paper_filed' | 'value_accepted' | 'value_changed' | 'alert' | 'action_overdue' | 'suggestions_waiting' | 'request_answered';
 
-/** One notice for Field Companion, as the contract's `/event` body, with what the outbox needs to send it again. */
+/**
+ * One call for Field Companion, with what the outbox needs to send it again:
+ * a notice, as the contract's `/event` body, or the news that a link this
+ * side ended (`/unlink`, body `{}`, signed with that link's secret).
+ */
 export interface FcOutboxEvent {
   eventId: string;
   tenantId: string;
+  /** Absent on a notice. */
+  kind?: 'unlink';
+  /** The link an `unlink` is about, ended here already. */
+  linkId?: string;
   createdAt: string;
   attempts: number;
   status: 'pending' | 'sent' | 'failed' | 'gave_up';

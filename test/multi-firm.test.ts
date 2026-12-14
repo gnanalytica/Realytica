@@ -312,7 +312,10 @@ describe('moving a project to another firm', () => {
     assert.equal(line.newValue, 'Sukruti Engineering');
     assert.match(line.reason ?? '', /sita@firm-one\.example/);
     assert.equal(store.data.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti);
-    assert.equal(store.data.memberships!.find((m) => m.tenantId === sukruti && m.email === 'sam@site.example')!.phone, SAM_PHONE);
+    // A phone written in the first firm is not brought into the second: the new firm sets it (RLSEC-3).
+    assert.deepEqual(moved.body.phonesTakenOff, ['sam@site.example']);
+    assert.equal(store.data.grants!.find((g) => g.id === 'grant-sam-multi')!.phone, undefined);
+    assert.equal(store.data.memberships!.find((m) => m.tenantId === sukruti && m.email === 'sam@site.example')!.phone, undefined);
 
     assert.equal((await readFc('fc-links')).links.find((l) => l.tenantId === firmOne)!.syncHash, undefined, 'marked to be sent again');
     const found = await fc('identify', { phone: OP_PHONE });
@@ -324,10 +327,193 @@ describe('moving a project to another firm', () => {
     assert.equal((await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: 'tnt_nowhere' } })).status, 404);
   });
 
-  it('gives an owner already in another firm the phone they carry there', async () => {
+  it('a move whose workspace write fails leaves the project, its grants and its trail as they were, in storage too (RLDI-2)', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const { StorageConflict } = await import('../apps/api/src/storage/types');
+    const storedProject = async () => JSON.parse((await storageAdapter.getDocument(lake, 'project.json'))!.toString('utf-8')) as { tenantId?: string; audit: Array<{ id: string }> };
+    const trail = (await storedProject()).audit.map((line) => line.id);
+    const realCore = storageAdapter.writeStoreIf.bind(storageAdapter);
+    storageAdapter.writeStoreIf = async () => {
+      throw new StorageConflict('The workspace document');
+    };
+    let moved: { status: number; body: any };
+    try {
+      moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+    } finally {
+      storageAdapter.writeStoreIf = realCore;
+    }
+    assert.equal(moved.status, 409, JSON.stringify(moved.body));
+    assert.equal((await storedProject()).tenantId, sukruti, 'not stored under the other firm');
+    assert.deepEqual((await storedProject()).audit.map((line) => line.id), trail);
+    const project = store.data.projects!.find((p) => p.id === lake)!;
+    assert.equal(project.tenantId, sukruti);
+    assert.equal(store.data.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti);
+  });
+
+  it('a move whose project write fails puts its grants back in storage, and keeps every other line of the trail (RLDI-2)', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const lines = () => store.data.projects!.find((p) => p.id === lake)!.audit.map((line) => line.id);
+    const trail = lines();
+    const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+    storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+      if (args[0] === lake && args[1] === 'project.json') throw new Error('storage is down');
+      return realPut(...args);
+    };
+    let moved: { status: number; body: any };
+    try {
+      moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+    } finally {
+      storageAdapter.putDocumentIf = realPut;
+    }
+    assert.equal(moved.status, 500);
+    const core = (await storageAdapter.readStore())!;
+    assert.equal(core.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti, 'the grant is put back in storage');
+    assert.equal(store.data.projects!.find((p) => p.id === lake)!.tenantId, sukruti);
+    assert.deepEqual(lines(), trail, 'the move’s own line is gone, and no other');
+  });
+
+  it('a move whose project write fails, while another request changed the project, takes the move off and keeps that change (RLDI-2)', async () => {
+    const { store } = await import('../apps/api/src/store');
+    const { storageAdapter } = await import('../apps/api/src/storage');
+    const held = () => store.data.projects!.find((p) => p.id === lake)!;
+    const trail = held().audit.map((line) => line.id);
+    const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+    storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+      if (args[0] === lake && args[1] === 'project.json') {
+        // Another request on this instance changes the project while the move's write is out.
+        held().description = 'Changed by somebody else meanwhile';
+        held().updatedAt = new Date(Date.now() + 1000).toISOString();
+        throw new Error('storage is down');
+      }
+      return realPut(...args);
+    };
+    let moved: { status: number; body: any };
+    try {
+      moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+    } finally {
+      storageAdapter.putDocumentIf = realPut;
+    }
+    assert.equal(moved.status, 500);
+    assert.equal(held().description, 'Changed by somebody else meanwhile', 'the other change is kept');
+    assert.equal(held().tenantId, sukruti, 'the move is taken off');
+    assert.deepEqual(held().audit.map((line) => line.id), trail);
+    await store.save();
+    const stored = JSON.parse((await storageAdapter.getDocument(lake, 'project.json'))!.toString('utf-8')) as { tenantId?: string; description?: string };
+    assert.equal(stored.tenantId, sukruti, 'a later save does not write the move');
+    assert.equal(stored.description, 'Changed by somebody else meanwhile');
+    assert.equal((await storageAdapter.readStore())!.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti);
+  });
+
+  for (const [what, fail] of [
+    ['is refused on another project', async () => new (await import('../apps/api/src/storage/types')).StorageConflict('Another project, moved elsewhere')],
+    ['meets storage failing on another project', async () => new Error('storage is down')],
+  ] as const) {
+    it(`a move whose people save ${what} writes its people back, so its collaborators are not shut out (RLDI-2)`, async () => {
+      const { store } = await import('../apps/api/src/store');
+      const { storageAdapter } = await import('../apps/api/src/storage');
+      // Another project changed on this instance and not written yet: the move's first save writes it too.
+      const other = store.data.projects!.find((p) => p.id === hill)!;
+      other.description = `Changed here as a move ${what}`;
+      other.updatedAt = new Date().toISOString();
+      const error = await fail();
+      let fired = 0;
+      const realPut = storageAdapter.putDocumentIf.bind(storageAdapter);
+      storageAdapter.putDocumentIf = async (...args: Parameters<typeof realPut>) => {
+        if (args[0] === hill && args[1] === 'project.json') {
+          fired += 1;
+          throw error;
+        }
+        return realPut(...args);
+      };
+      let moved: { status: number; body: any };
+      try {
+        moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+      } finally {
+        storageAdapter.putDocumentIf = realPut;
+      }
+      assert.ok(fired > 0, 'the other project was being written');
+      assert.ok(moved.status === 409 || moved.status === 500, JSON.stringify(moved.body));
+      const core = (await storageAdapter.readStore())!;
+      assert.equal(core.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti, 'the grant is the firm the project is in, in storage');
+      assert.equal(store.data.grants!.find((g) => g.id === 'grant-sam-multi')!.tenantId, sukruti);
+      const stored = JSON.parse((await storageAdapter.getDocument(lake, 'project.json'))!.toString('utf-8')) as { tenantId?: string };
+      assert.equal(stored.tenantId, sukruti);
+      // Whatever is left of the other project's change is written now.
+      await store.save();
+    });
+  }
+
+  it('takes what the project taught memory with it: recalled by the firm it is now in, not by the one it left (RLDI-1)', async () => {
+    const { memoryStore, memoryReadableBy } = await import('../apps/api/src/memory');
+    const now = new Date().toISOString();
+    await memoryStore.assert({ scope: 'locality', subject: 'locality:lake-road-moved', subjectLabel: 'Lake Road (moved)', predicate: 'guidance_rate', object: '9000', validFrom: now, assertedAt: now, tenantId: sukruti, sourceCaseId: lake, confidence: 0.9 });
+    const recalled = async (firm: string) => (await memoryStore.query({ subjects: ['locality:lake-road-moved'], now, tenants: memoryReadableBy(firm) })).facts.length;
+    assert.equal(await recalled(sukruti), 1);
+    assert.equal(await recalled(firmOne), 0);
+
+    const moved = await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: firmOne } });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.equal(await recalled(firmOne), 1, 'the firm it is in now recalls it');
+    assert.equal(await recalled(sukruti), 0, 'the firm it left does not');
+    const { store } = await import('../apps/api/src/store');
+    assert.ok(store.data.memory?.some((fact) => fact.sourceCaseId === lake && fact.tenantId === firmOne), 'and that is written');
+
+    // Back where the rest of this file expects it.
+    assert.equal((await call('POST', `/api/operator/projects/${lake}/move`, { token: op(), body: { toFirm: sukruti } })).status, 200);
+  });
+
+  it('is recalled by the firm a project is in now even where a fact still carries the old tag, as on an instance that has not reloaded memory (RLDI-1)', async () => {
+    const { memoryStore, memoryReadableBy, memoryCaseTenant } = await import('../apps/api/src/memory');
+    const now = new Date().toISOString();
+    // Learned under the firm it was in, and never retagged on this instance.
+    await memoryStore.assert({ scope: 'locality', subject: 'locality:lake-road-stale', subjectLabel: 'Lake Road (stale)', predicate: 'guidance_rate', object: '9100', validFrom: now, assertedAt: now, tenantId: firmOne, sourceCaseId: lake, confidence: 0.9 });
+    const recalled = async (firm: string) => (await memoryStore.query({ subjects: ['locality:lake-road-stale'], now, tenants: memoryReadableBy(firm), caseTenant: memoryCaseTenant })).facts.length;
+    assert.equal(await recalled(sukruti), 1, 'the firm it is in');
+    assert.equal(await recalled(firmOne), 0, 'not the firm it left');
+  });
+
+  it('does not give an owner already in another firm the phone they carry there: it may have been written there by somebody else (RLSEC-3)', async () => {
     const res = await call('POST', '/api/operator/firms', { token: op(), body: { name: 'Third Firm', ownerEmail: 'op@runs.example' } });
     assert.equal(res.status, 201);
     const { store } = await import('../apps/api/src/store');
-    assert.equal(store.data.memberships!.find((m) => m.tenantId === res.body.firm.id && m.email === 'op@runs.example')!.phone, OP_PHONE);
+    assert.equal(store.data.memberships!.find((m) => m.tenantId === res.body.firm.id && m.email === 'op@runs.example')!.phone, undefined);
+  });
+
+  it('a phone one firm’s admin put on an invite never reaches another firm, and a phone the operator writes is told (RLSEC-3)', async () => {
+    const { store } = await import('../apps/api/src/store');
+    // The first firm's admin invites the future owner of a fourth firm, with a number of the admin's own.
+    assert.equal((await call('POST', '/api/members', { token: op(), firm: firmOne, body: { email: 'ceo@fourth.example', role: 'staff', phone: '+919800000031' } })).status, 201);
+    const fourth = await call('POST', '/api/operator/firms', { token: op(), body: { name: 'Fourth Firm', ownerEmail: 'ceo@fourth.example' } });
+    assert.equal(fourth.status, 201);
+    const firm = fourth.body.firm.id as string;
+    assert.equal(store.data.memberships!.find((m) => m.tenantId === firm && m.email === 'ceo@fourth.example')!.phone, undefined);
+    // Put in the firm again, or another person added, with no phone given: none is carried over either.
+    const again = await call('POST', `/api/operator/firms/${firm}/people`, { token: op(), body: { email: 'ceo@fourth.example', role: 'owner' } });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.phone, undefined);
+
+    process.env.REALYTICA_RESEND_API_KEY = 'test-resend-key';
+    const mails: Array<{ to: string[]; subject: string }> = [];
+    const stub = globalThis.fetch;
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      if (String(input) === 'https://api.resend.com/emails') {
+        mails.push(JSON.parse(String(init?.body)) as { to: string[]; subject: string });
+        return new Response('{}', { status: 200 });
+      }
+      return stub(input as string, init);
+    }) as typeof fetch;
+    try {
+      const added = await call('POST', `/api/operator/firms/${firm}/people`, { token: op(), body: { email: 'site@fourth.example', role: 'staff', phone: '+919800000032' } });
+      assert.equal(added.status, 201);
+      const changed = await call('POST', `/api/operator/firms/${firm}/people`, { token: op(), body: { email: 'ceo@fourth.example', role: 'owner', phone: '+919800000033' } });
+      assert.equal(changed.status, 200);
+      await settle();
+    } finally {
+      globalThis.fetch = stub;
+      delete process.env.REALYTICA_RESEND_API_KEY;
+    }
+    assert.deepEqual(mails.filter((mail) => mail.subject === 'Your phone on Realytica was changed').map((mail) => mail.to[0]).sort(), ['ceo@fourth.example', 'site@fourth.example']);
   });
 });

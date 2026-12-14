@@ -29,8 +29,8 @@ import {
   type MilestoneWatch,
 } from '@realytica/shared';
 import { alertNamed, alertRecipients } from '../notify';
-import type { FcPerson } from './people';
-import { capped, clip, projectUrl } from './shape';
+import { mayWriteOn, seatOf, type FcPerson } from './people';
+import { FC_PROJECTS_MOST, capped, clip, projectUrl } from './shape';
 import { suggestionsFor, waitingSuggestions } from './suggestions';
 
 /** A person on one project, as every read is asked: the real record, their copy of it, and where they decide. */
@@ -41,11 +41,18 @@ export interface FcSeat {
   mayDecide: MayDecide;
 }
 
-/** The departments a person has a role in on a project, by the team list or their firm role. */
-export function departmentsOf(project: DdProject, person: FcPerson): Array<{ department: DepartmentKey; role: DepartmentRole }> {
+/**
+ * The departments a person has a role in on a project, by the team list or
+ * their firm role, as they may act on them: somebody the write gate refuses
+ * (a viewer of the firm, a read-only grant) is a viewer in each, whatever a
+ * stale team list says, so Field Companion offers them nothing to file.
+ */
+export function departmentsOf(project: DdProject, person: FcPerson, now = new Date()): Array<{ department: DepartmentKey; role: DepartmentRole }> {
+  const seat = seatOf(person, project, now);
+  const writes = seat ? mayWriteOn(person, seat) : false;
   return projectDepartments(project).flatMap((department) => {
     const role = departmentRole(project, { email: person.email, workspaceRole: person.firmRole }, department);
-    return role ? [{ department, role }] : [];
+    return role ? [{ department, role: writes ? role : ('viewer' as const) }] : [];
   });
 }
 
@@ -56,9 +63,23 @@ export function personName(person: FcPerson): string {
 /* ---- me ---- */
 
 export function meAnswer(person: FcPerson, projects: Array<{ project: DdProject }>) {
+  const shown = capped(projects, FC_PROJECTS_MOST);
   return {
     person: { ref: person.ref, name: personName(person), firmRole: person.firmRole, professionalRole: person.professionalRole },
-    projects: projects.map(({ project }) => ({ id: project.id, name: project.name, reference: project.reference, stage: project.currentStage, departments: departmentsOf(project, person) })),
+    projects: shown.items.map(({ project }) => ({ id: project.id, name: clip(project.name), reference: project.reference, stage: project.currentStage, departments: departmentsOf(project, person) })),
+    ...(shown.more ? { more: shown.more } : {}),
+  };
+}
+
+/** One person `identify` names: their projects as `me` lists them, at most 200 and the rest counted. */
+export function identifiedAnswer(person: FcPerson, projects: readonly DdProject[]) {
+  const shown = capped(projects, FC_PROJECTS_MOST);
+  return {
+    ref: person.ref,
+    name: personName(person),
+    firmRole: person.firmRole,
+    projects: shown.items.map((project) => ({ id: project.id, name: clip(project.name), departments: departmentsOf(project, person) })),
+    ...(shown.more ? { more: shown.more } : {}),
   };
 }
 
@@ -207,6 +228,9 @@ export function statusAnswer(seat: FcSeat, now: Date) {
   const progress = progressSummary(view, now);
   const summary = toProjectSummary(view);
   const names = (rows: MilestoneWatch[]) => capped(rows.map(milestoneRow)).items;
+  const late = schedule.milestones.filter((m) => m.level === 'late');
+  const slipping = schedule.milestones.filter((m) => m.level === 'behind' || m.level === 'slipping');
+  const due = schedule.milestones.filter(dueIn30);
   const cost = costAnswer(view);
   return {
     project: {
@@ -219,10 +243,12 @@ export function statusAnswer(seat: FcSeat, now: Date) {
       projectedCompletion: schedule.projectedCompletion ?? null,
       extensionLikely: schedule.extensionLikely,
     },
+    // Each list is cut at twenty; how many there are in all is counted, for a tile that says "35 late", not "20".
     milestones: {
-      late: names(schedule.milestones.filter((m) => m.level === 'late')),
-      slipping: names(schedule.milestones.filter((m) => m.level === 'behind' || m.level === 'slipping')),
-      dueIn30: names(schedule.milestones.filter(dueIn30)),
+      late: names(late),
+      slipping: names(slipping),
+      dueIn30: names(due),
+      counts: { late: late.length, slipping: slipping.length, dueIn30: due.length },
     },
     cost: cost ? { asAt: cost.asAt, currency: cost.currency, budget: cost.budget, forecast: cost.forecast, variance: cost.variance, lastIssuedReport: cost.report } : null,
     papersOwed: { total: across.papers.owed, byParty: capped(across.papers.parties.map((party) => ({ party: clip(party.party ?? 'Nobody named'), count: party.papers.count }))).items },

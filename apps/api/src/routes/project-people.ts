@@ -4,7 +4,9 @@ import {
   GRANT_AREAS,
   PROJECT_ROLES,
   SCOPE_KEYS,
+  can,
   createProjectGrant,
+  grantHasExpired,
   patchProjectGrant,
   sameEmail,
   type GrantArea,
@@ -73,11 +75,14 @@ projectPeopleRouter.get('/', needs('read'), (req, res) => {
   const me = principalOf(req);
   const projectId = projectIdOf(req);
   const roster = members(me.tenantId);
+  // A phone is who answers as that person on WhatsApp: an admin sees every one, everybody else only their own (as `/members`).
+  const seesPhone = (email: string) => can(me.role, 'admin') || sameEmail(email, me.email);
   res.json({
     people: grants()
       .filter((g) => g.tenantId === me.tenantId && g.projectId === projectId)
-      .map((g) => ({
+      .map(({ phone, ...g }) => ({
         ...g,
+        ...(phone && seesPhone(g.email) ? { phone } : {}),
         // Whether the address has ever been claimed, so a grant that is not
         // working reads as "not signed in" rather than as silence.
         name: roster.find((m) => sameEmail(m.email, g.email))?.name,
@@ -88,7 +93,7 @@ projectPeopleRouter.get('/', needs('read'), (req, res) => {
     // so rather than reading as though nobody is on the file.
     staff: roster
       .filter((m) => m.role !== 'collaborator')
-      .map((m) => ({ email: m.email, name: m.name, ...(m.phone ? { phone: m.phone } : {}), role: m.role }))
+      .map((m) => ({ email: m.email, name: m.name, ...(m.phone && seesPhone(m.email) ? { phone: m.phone } : {}), role: m.role }))
       .sort((a, b) => a.email.localeCompare(b.email)),
   });
 });
@@ -102,7 +107,8 @@ projectPeopleRouter.post('/', needs('admin'), async (req, res) => {
     return;
   }
   const { email, phone: written, ...reach } = parsed.data;
-  if (grants().some((g) => g.tenantId === me.tenantId && g.projectId === projectId && sameEmail(g.email, email))) {
+  const onProject = grants().find((g) => g.tenantId === me.tenantId && g.projectId === projectId && sameEmail(g.email, email));
+  if (onProject && !grantHasExpired(onProject)) {
     res.status(409).json({ error: 'That address is already on this project.' });
     return;
   }
@@ -131,11 +137,14 @@ projectPeopleRouter.post('/', needs('admin'), async (req, res) => {
     });
   }
 
+  // An ended grant (its holder taken out of the firm, say) is opened again in its place, under the same record, with
+  // only what this request gives: nothing of the reach it had before comes back with it.
   const grant = createProjectGrant(
     { email, ...reach, expiresAt: reach.expiresAt || undefined },
-    { id: `grn_${randomUUID()}`, tenantId: me.tenantId, projectId, createdBy: me.email },
+    { id: onProject?.id ?? `grn_${randomUUID()}`, tenantId: me.tenantId, projectId, createdBy: me.email },
   );
-  grants().push(grant);
+  if (onProject) grants().splice(grants().indexOf(onProject), 1, grant);
+  else grants().push(grant);
   // The phone is the person's, not this grant's: what was written goes on every record of theirs in the firm, and a
   // grant added without one carries the one they already have.
   const held = members(me.tenantId).find((m) => sameEmail(m.email, email))?.phone;

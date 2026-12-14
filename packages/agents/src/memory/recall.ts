@@ -72,6 +72,13 @@ export interface RecallOptions {
    * belongs to the first workspace, say — passes the list itself.
    */
   tenants?: readonly (string | null)[];
+  /**
+   * The workspace a case belongs to now, where the caller knows it: a fact
+   * is taken as that workspace's whatever it was tagged when learned, so a
+   * case moved to another firm is recalled by the firm it is in. Undefined
+   * for a case it does not know, whose facts keep their tag.
+   */
+  caseTenant?: (caseId: string) => string | null | undefined;
   /** Extra subject keys to consult — a locality the user asked about, say. */
   extraSubjects?: string[];
   maxSubjectsPerKind?: number;

@@ -324,24 +324,35 @@ Two things reach past a workspace and are therefore not any admin's:
   `GET /api/operator/firms` lists the firms with their people and projects.
   Anybody else gets a 404. The owner signs in with the invited address and
   lands in the new firm, which starts empty; an owner already in another firm
-  is the same person in one more firm. Before the second firm is made, every
-  project written before tenancy (one that names no firm) is given the first
-  firm; from then on a record that names no firm is nobody's.
+  is the same person in one more firm, though not with the phone they carry
+  there: a phone in another firm may have been written there by somebody
+  else, and they put theirs on in this one. Before the second firm is made,
+  every project written before tenancy (one that names no firm) is given the
+  first firm, and every project the index names is read first: if any cannot
+  be read the firm is not made (`503`), so none is left naming no firm; from
+  then on a record that names no firm is nobody's.
 
 - **Putting a person in a firm** (`POST /api/operator/firms/:firmId/people`,
   `{"email","role","phone"?}`) adds somebody new or somebody already in
   another firm, with a role in this one; already in it, their role there
-  changes, and the last owner cannot be demoted. Left without a phone, their
-  phone in another firm is carried over where nobody in this firm holds it.
+  changes, and the last owner cannot be demoted. A phone given is checked
+  against the firm's other people, logged, and mailed to the person, as any
+  change of a phone is. Left without one, none is carried over from another
+  firm.
 
 - **Moving a project** (`POST /api/operator/projects/:projectId/move`,
   `{"toFirm"}`) makes it the other firm's from the next request on. Its
   collaborator grants go with it; each holder becomes a collaborator in the
-  new firm where they are not in it. A grant's phone somebody else there
-  holds is taken off it. People on the project's team list who are not in
-  the new firm stay on the list and are named in the answer and on the
-  project's trail. The move is on the trail, and both firms' Field Companion
-  snapshots are sent again on the next run.
+  new firm where they are not in it. A grant keeps a phone only where the
+  person already has one in the new firm (that one); a phone written only in
+  the old firm is taken off and named in the answer (`phonesTakenOff`).
+  People on the project's team list who are not in the new firm stay on the
+  list and are named in the answer and on the project's trail. What the
+  project taught memory is retagged with the new firm. The grants and
+  members are written first and the project second; a move not written puts
+  back only the rows it touched and its own trail line. The move is on the
+  trail, and both firms' Field Companion snapshots are sent again on the next
+  run.
 
 There is a page for all of this, **Firms** in the sidebar, shown only to an
 address in `REALYTICA_OPERATORS`.

@@ -6,7 +6,7 @@ import type { ErrorRequestHandler, Request, Response, NextFunction } from 'expre
 import cors from 'cors';
 import multer from 'multer';
 import { ENGINE_VERSION } from '@realytica/shared';
-import { store, initStore } from './store';
+import { StoreConflict, store, initStore } from './store';
 import { initPrompts } from './prompts';
 import { initTelemetry } from './telemetry';
 import { UPLOAD_LIMITS } from './uploads';
@@ -265,9 +265,18 @@ if (existsSync(path.join(WEB_DIST, 'index.html'))) {
   console.log('[boot] no web build found — API only (run `pnpm build` to serve the UI from this process)');
 }
 
+/** What a person is told when their own project was written and a change elsewhere, made at the same moment, was not. */
+export const SAVED_ELSEWHERE_REFUSED = 'Your change was saved. Something else changed at the same moment could not be. Reload to see where things stand; do not make yours again.';
+
+/**
+ * What a person is told when their own project was written and the workspace document was not: the project's part of
+ * their change stands, and a part outside it (people, say) may not. Neither "saved" nor "make it again" would be true.
+ */
+export const SAVED_PROJECT_ONLY = 'Your change to this project was saved. Something outside the project, changed at the same moment, may not have been. Reload to see where things stand before you make any of it again.';
+
 // Global error handler — must be declared with 4 params for Express to treat
 // it as error-handling middleware.
-const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
+const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   if (err instanceof multer.MulterError) {
     res.status(400).json({ error: err.message });
     return;
@@ -282,6 +291,19 @@ const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status: unknown }).status === 'number'
       ? (err as { status: number }).status
       : 500;
+  // A save refused on another project or on the workspace, while this request's own project was written: the person's
+  // change stands, and they are told so, not to make it again.
+  const own = /^\/api\/projects\/([^/?]+)/.exec(req.originalUrl)?.[1];
+  if (err instanceof StoreConflict && own && err.unwritten && !err.unwritten.workspace && err.wrote(decodeURIComponent(own))) {
+    res.status(409).json({ error: SAVED_ELSEWHERE_REFUSED, saved: true });
+    return;
+  }
+  // The workspace document refused while this request's own project was written by the same save: the person is not
+  // told to make it again blind, which could make the project's part twice.
+  if (err instanceof StoreConflict && own && err.unwritten?.workspace && err.written?.includes(decodeURIComponent(own))) {
+    res.status(409).json({ error: SAVED_PROJECT_ONLY, projectSaved: true });
+    return;
+  }
   const message = err instanceof Error ? err.message : 'Internal server error';
   res.status(status).json({ error: message });
 };
