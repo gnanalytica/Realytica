@@ -20,14 +20,14 @@
 import { randomUUID } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { decidesIn, type Principal } from '@realytica/shared';
+import type { Principal } from '@realytica/shared';
 import { withPrincipal } from '../auth/current';
 import { ensureFirmFields } from '../firm-fields';
 import { CredentialKeyMissing, CredentialUnreadable, open } from '../flows/secret-box';
 import { rateLimit } from '../http/hardening';
 import { ActRefused, actDecide, actPhoto, actRegister, actSay, actSiteLog, type ActSeat, type FcPhoto } from '../fc/act';
 import { FcStoreUnreadable, changeFc, readFc, type FcAct, type FcLink } from '../fc/documents';
-import { fcPrincipal, firmProjects, freshFirm, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
+import { decidesOn, fcPrincipal, firmProjects, freshFirm, peopleByPhone, personByRef, projectIdsOf, seatOf, type FcPerson } from '../fc/people';
 import { askAnswer, costAnswer, departmentsOf, meAnswer, noCostReport, milestonesAnswer, papersOwedAnswer, personName, registersAnswer, statusAnswer, suggestionsAnswer, workAnswer, type FcSeat } from '../fc/reads';
 import { FC_HEADER, verifyFc } from '../fc/sign';
 import { endLink, pushSync } from '../fc/sync';
@@ -159,7 +159,7 @@ async function seatOn(res: Response | null, called: Called, projectId: string, f
     if (res) notFound(res);
     return undefined;
   }
-  return { person: called.person, project, view: seat.view, complete: seat.complete, ...(seat.grant ? { grant: seat.grant } : {}), mayDecide: decidesIn(project, { email: called.person.email, workspaceRole: called.person.firmRole }) };
+  return { person: called.person, project, view: seat.view, complete: seat.complete, ...(seat.grant ? { grant: seat.grant } : {}), mayDecide: decidesOn(called.person, project, seat) };
 }
 
 /* ==================================================================== */
@@ -213,7 +213,7 @@ fcRouter.post(
       }
       const project = (store.data.projects ?? []).find((held) => held.id === id);
       const seat = project ? seatOf(called.person, project, called.now) : undefined;
-      if (project && seat) seats.push({ person: called.person, project, view: seat.view, mayDecide: decidesIn(project, { email: called.person.email, workspaceRole: called.person.firmRole }) });
+      if (project && seat) seats.push({ person: called.person, project, view: seat.view, mayDecide: decidesOn(called.person, project, seat) });
     }
     res.json(workAnswer(seats, called.now));
   }),

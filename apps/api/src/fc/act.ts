@@ -15,9 +15,12 @@
  * - `decide`: a lead's or signer's decisions on suggestions (`suggestions.ts`).
  * - `register`: a finding, risk or action, waiting as a suggested row.
  *
- * Every op that writes is a Construction write from site: a lead, contributor
- * or signer of Construction makes it, as on the site app. `say` is anybody's
- * who may write on the project; `decide` asks each suggestion's department.
+ * Every op first asks the web's write gate: a viewer of the firm, or somebody
+ * whose grant is read-only, writes nothing, whatever a stale team list says.
+ * Then each op that writes is a Construction write from site: a lead,
+ * contributor or signer of Construction makes it, as on the site app. `say`
+ * is anybody's who may write on the project; `decide` asks each suggestion's
+ * department.
  */
 
 import { createHash } from 'node:crypto';
@@ -45,7 +48,7 @@ import {
 import { mergeConversation } from '../auth/access';
 import { storageAdapter } from '../storage';
 import type { FcAct } from './documents';
-import type { FcPerson } from './people';
+import { mayWriteOn, type FcPerson } from './people';
 import { personName } from './reads';
 import { clip, projectUrl } from './shape';
 import { decideSuggestions, waitingSuggestions, type FcDecision, type FcSuggestion } from './suggestions';
@@ -80,17 +83,17 @@ export function authorOf(person: FcPerson): string {
   return person.name ? `${person.name} (${person.email})` : person.email;
 }
 
-function mayEditConstruction(seat: ActSeat): void {
-  const role = departmentRole(seat.project, { email: seat.person.email, workspaceRole: seat.person.firmRole }, 'construction');
-  if (!roleCanEdit(role)) throw new ActRefused(403, 'not_allowed', 'That needs a lead, contributor or signer in construction.');
+/** The web's write gate, first on every op: a viewer, or a grant that is not a contributor's, writes nothing, whatever the team list says. */
+function mayWrite(seat: ActSeat): void {
+  if (mayWriteOn(seat.person, seat)) return;
+  if (seat.complete) throw new ActRefused(403, 'not_allowed', 'A viewer writes nothing.');
+  throw new ActRefused(403, 'not_allowed', 'This person has read-only access to this project.');
 }
 
-function mayWrite(seat: ActSeat): void {
-  if (seat.complete) {
-    if (seat.person.firmRole === 'viewer') throw new ActRefused(403, 'not_allowed', 'A viewer writes nothing.');
-    return;
-  }
-  if (seat.grant?.role !== 'contributor') throw new ActRefused(403, 'not_allowed', 'This person has read-only access to this project.');
+function mayEditConstruction(seat: ActSeat): void {
+  mayWrite(seat);
+  const role = departmentRole(seat.project, { email: seat.person.email, workspaceRole: seat.person.firmRole }, 'construction');
+  if (!roleCanEdit(role)) throw new ActRefused(403, 'not_allowed', 'That needs a lead, contributor or signer in construction.');
 }
 
 const keyHash = (seat: ActSeat): string => createHash('sha256').update(`${seat.person.tenantId}/${seat.person.ref}/${seat.requestId}`).digest('hex').slice(0, 24);
@@ -212,6 +215,7 @@ export function actSay(seat: ActSeat, text: string): { answer: { suggested: Arra
 /* ==================================================================== */
 
 export function actDecide(seat: ActSeat, decisions: readonly FcDecision[]) {
+  mayWrite(seat);
   const out = decideSuggestions(seat.project, seat.view, decisions, { email: seat.person.email, actor: seat.person.email, mayDecide: seat.mayDecide, workspaceRole: seat.person.firmRole });
   if (out.done.length) {
     const accepted = out.done.filter((item) => item.accepted).length;

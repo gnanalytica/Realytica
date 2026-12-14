@@ -29,7 +29,7 @@ import {
   type MilestoneWatch,
 } from '@realytica/shared';
 import { alertNamed, alertRecipients } from '../notify';
-import type { FcPerson } from './people';
+import { mayWriteOn, seatOf, type FcPerson } from './people';
 import { capped, clip, projectUrl } from './shape';
 import { suggestionsFor, waitingSuggestions } from './suggestions';
 
@@ -41,11 +41,18 @@ export interface FcSeat {
   mayDecide: MayDecide;
 }
 
-/** The departments a person has a role in on a project, by the team list or their firm role. */
-export function departmentsOf(project: DdProject, person: FcPerson): Array<{ department: DepartmentKey; role: DepartmentRole }> {
+/**
+ * The departments a person has a role in on a project, by the team list or
+ * their firm role, as they may act on them: somebody the write gate refuses
+ * (a viewer of the firm, a read-only grant) is a viewer in each, whatever a
+ * stale team list says, so Field Companion offers them nothing to file.
+ */
+export function departmentsOf(project: DdProject, person: FcPerson, now = new Date()): Array<{ department: DepartmentKey; role: DepartmentRole }> {
+  const seat = seatOf(person, project, now);
+  const writes = seat ? mayWriteOn(person, seat) : false;
   return projectDepartments(project).flatMap((department) => {
     const role = departmentRole(project, { email: person.email, workspaceRole: person.firmRole }, department);
-    return role ? [{ department, role }] : [];
+    return role ? [{ department, role: writes ? role : ('viewer' as const) }] : [];
   });
 }
 

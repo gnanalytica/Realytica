@@ -216,3 +216,63 @@ describe('RLSEC-2: somebody taken out of the firm', () => {
     }
   });
 });
+
+describe('RLSEC-1 and XR-10: the web’s write gate, on WhatsApp too', () => {
+  const rita = 'g:grant-rita';
+  const sam = 'g:grant-sam';
+  const jpeg = () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), randomBytes(32)]).toString('base64');
+
+  it('a viewer, and a read-only grant, file nothing, though a stale team list names them leads', async () => {
+    for (const [ref, phone] of [[vera, VERA], [rita, RITA]] as const) {
+      const ops = [
+        { op: 'site_log', date: '2026-12-14', text: 'Slab poured' },
+        { op: 'register', kind: 'finding', title: 'Crack at grid C4' },
+        { op: 'photo', contentType: 'image/jpeg', base64: jpeg(), takenAt: '2026-12-14T09:00:00Z' },
+        { op: 'decide', decisions: [{ suggestionId: 'fv_any', accept: true }] },
+        { op: 'say', text: 'Add a finding: cracks in the podium slab' },
+      ];
+      for (const [n, op] of ops.entries()) {
+        const refused = await fc('act', { ref, phone, requestId: `gate-${ref}-${n}`, projectId: lake.id, ...op });
+        assert.equal(refused.status, 403, `${ref} ${op.op}: ${JSON.stringify(refused.body)}`);
+      }
+    }
+    // A contributor's grant still files.
+    assert.equal((await fc('act', { ref: sam, phone: SAM, requestId: 'gate-sam', op: 'site_log', projectId: lake.id, date: '2026-12-14', text: 'Shuttering for the ramp' })).status, 200);
+  });
+
+  it('me and identify show them as viewers in every department, so Field Companion offers them nothing to file', async () => {
+    for (const [ref, phone] of [[vera, VERA], [rita, RITA]] as const) {
+      const me = await fc('me', { ref, phone });
+      assert.equal(me.status, 200);
+      const departments = me.body.projects.find((p: { id: string }) => p.id === lake.id).departments as Array<{ department: string; role: string }>;
+      assert.ok(departments.length > 0);
+      assert.ok(departments.every((d) => d.role === 'viewer'), JSON.stringify(departments));
+      const found = await fc('identify', { phone });
+      assert.ok(found.body.people[0].projects[0].departments.every((d: { role: string }) => d.role === 'viewer'));
+    }
+    const owner = await fc('me', { ref: asha, phone: ASHA });
+    assert.ok(owner.body.projects[0].departments.some((d: { role: string }) => d.role === 'lead'));
+    const contributor = await fc('me', { ref: sam, phone: SAM });
+    assert.ok(contributor.body.projects[0].departments.some((d: { department: string; role: string }) => d.department === 'construction' && d.role === 'contributor'));
+  });
+
+  it('nothing waits for them, and the daily notice of what waits goes to those who may accept it', async () => {
+    const filed = await fc('act', { ref: sam, phone: SAM, requestId: 'gate-row', op: 'register', projectId: lake.id, kind: 'risk', title: 'Crane over the school wall' });
+    assert.equal(filed.status, 200, JSON.stringify(filed.body));
+    await settle();
+    for (const [ref, phone] of [[vera, VERA], [rita, RITA]] as const) {
+      assert.deepEqual((await fc('suggestions', { ref, phone, projectId: lake.id })).body.items, []);
+      assert.equal((await fc('status', { ref, phone, projectId: lake.id })).body.suggestionsWaiting, 0);
+    }
+    assert.ok((await fc('suggestions', { ref: asha, phone: ASHA, projectId: lake.id })).body.items.length >= 1);
+
+    const before = sent.length;
+    const { queueDailyWaiting } = await import('../apps/api/src/fc/waiting');
+    await queueDailyWaiting(new Date());
+    await settle();
+    const told = sent.slice(before).filter((held) => held.path === 'event').map((held) => JSON.parse(held.raw) as { recipients: string[]; notice: { kind: string } });
+    const recipients = told.filter((event) => event.notice.kind === 'suggestions_waiting').flatMap((event) => event.recipients);
+    assert.ok(recipients.includes(asha), JSON.stringify(recipients));
+    assert.ok(!recipients.includes(vera) && !recipients.includes(rita), JSON.stringify(recipients));
+  });
+});

@@ -21,12 +21,14 @@
  */
 
 import {
+  decidesIn,
   grantHasExpired,
   projectView,
   reachesEveryProject,
   sameEmail,
   soleFirm,
   type DdProject,
+  type MayDecide,
   type Membership,
   type Principal,
   type ProjectGrant,
@@ -166,4 +168,22 @@ export function seatOf(person: FcPerson, project: DdProject, now = new Date()): 
 export async function freshFirm(tenantId: string): Promise<void> {
   await store.syncIndex().catch(() => undefined);
   await Promise.all(firmProjects(tenantId).map((project) => store.syncProject(project.id).catch(() => undefined)));
+}
+
+/**
+ * Whether a person may change anything on a project, as the web's write
+ * gate has it (`assertMayWrite`, `needs('write')`): not a viewer of the firm,
+ * and for somebody working from a grant, a contributor's grant. A stale team
+ * list that still names them a lead does not make them one.
+ */
+export function mayWriteOn(person: FcPerson, seat: { complete: boolean; grant?: ProjectGrant }): boolean {
+  if (seat.complete) return person.firmRole !== 'viewer';
+  return seat.grant?.role === 'contributor';
+}
+
+const DECIDES_NOTHING: MayDecide = Object.assign(() => false, {});
+
+/** Where on a project a person may accept a suggestion: nowhere for somebody who may write nothing there. */
+export function decidesOn(person: FcPerson, project: DdProject, seat: { complete: boolean; grant?: ProjectGrant }): MayDecide {
+  return mayWriteOn(person, seat) ? decidesIn(project, { email: person.email, workspaceRole: person.firmRole }) : DECIDES_NOTHING;
 }
