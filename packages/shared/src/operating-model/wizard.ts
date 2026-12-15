@@ -30,6 +30,7 @@ import {
   insertReportBlock,
   retuneReportBlock,
   patchAsset,
+  assignOwner,
   patchFindingSeverity,
   patchRecordStatus,
   recommendedDdTypes,
@@ -78,6 +79,8 @@ import { documentTypeOfKind, kindAsRead, setDocumentWorkstream } from './vault';
 import { shownWords } from './chat-places';
 import { asksAQuestion, readInstruction, wordsOf } from './instruction';
 import { setProjectDepartments, type MayDecide } from './team';
+import { decisionRefused } from './review';
+import { answerOwedLine, owedRefOf } from './owed-line';
 import { addRequest } from './project-requests';
 import { DEPARTMENT_KEYS, STAGES, stageAndStep, stageEntryStep, type DepartmentKey } from './departments';
 
@@ -723,7 +726,17 @@ export function commitChatProposal(
     const record = addScopeToAssessment(project, String(payload.assessmentId), payload.scopeKey as ScopeKey, actor);
     recordId = record.id;
   } else if (item.kind === 'file_evidence') {
-    const existingId = typeof payload.evidenceId === 'string' ? payload.evidenceId : undefined;
+    // A paper sent from Field Companion waits in the department it was sent to, and is filed by a lead or signer there, wherever it is accepted.
+    const sentTo = typeof payload.department === 'string' && (DEPARTMENT_KEYS as readonly string[]).includes(payload.department) ? (payload.department as DepartmentKey) : undefined;
+    if (sentTo && opts.mayDecide && !opts.mayDecide(sentTo)) throw decisionRefused('Filing a paper sent on WhatsApp', sentTo, opts.mayDecide);
+    let existingId = typeof payload.evidenceId === 'string' ? payload.evidenceId : undefined;
+    // A paper sent for a document the checks expect fills its row. Where another paper filled that row since (it is in
+    // hand, with a file), this one is filed as a row of its own rather than put beside it unasked. A row still owed takes it.
+    if (existingId && owedRefOf(payload.owed)?.line === 'c') {
+      const expected = project.evidence.find((e) => e.id === existingId);
+      const stillOwed = !expected || expected.status === 'expected' || expected.status === 'missing' || expected.status === 'requested';
+      if (expected && !stillOwed && expected.attachments.some((a) => a.storageKey !== payload.storageKey)) existingId = undefined;
+    }
     let evidence = existingId ? project.evidence.find((e) => e.id === existingId) : undefined;
     if (!evidence) {
       evidence = addEvidence(
@@ -797,6 +810,13 @@ export function commitChatProposal(
         actor,
       );
     }
+    // A paper sent on WhatsApp through Field Companion says where it came from, so the file can be traced back.
+    if (payload.via === 'whatsapp' && typeof payload.fcMediaId === 'string' && typeof payload.sha256 === 'string') {
+      evidence.filedFrom = { via: 'whatsapp', fcMediaId: payload.fcMediaId, sha256: payload.sha256 };
+    }
+    // A paper sent for a line that is owed answers that line now it is filed, and only now: sending it marked nothing in hand.
+    const owed = owedRefOf(payload.owed);
+    if (owed) answerOwedLine(project, owed, evidence.id, actor);
     // A document that answers other open rows too — the DD's "Title
     // extract" beside the pack's "Sale deed" — answers all of them. Only as
     // the paper the rules read it as: a row typed before, by a person or an
@@ -938,7 +958,8 @@ export function commitChatProposal(
     recordId = record.id;
   } else if (item.kind === 'patch_record') {
     const change = payload as unknown as RecordChange;
-    if (change.register === 'finding' && change.severity) recordId = patchFindingSeverity(project, change.recordId, change.severity, actor).id;
+    if (change.owner !== undefined && change.register !== 'milestone') recordId = changeOwner(project, change, actor);
+    else if (change.register === 'finding' && change.severity) recordId = patchFindingSeverity(project, change.recordId, change.severity, actor).id;
     else if (change.register === 'finding' && change.status) recordId = patchRecordStatus(project, project.findings, change.recordId, change.status as FindingRecord['status'], 'finding', actor).id;
     else if (change.register === 'action' && change.status) recordId = patchRecordStatus(project, project.actions, change.recordId, change.status as ActionRecord['status'], 'action', actor).id;
     else if (change.register === 'risk' && change.status) recordId = patchRecordStatus(project, project.risks, change.recordId, change.status as RiskRecord['status'], 'risk', actor).id;
@@ -1571,6 +1592,32 @@ export interface RecordChange {
   /** On a milestone: how far along it was, and the day that reading is of. */
   percent?: number;
   on?: string;
+  /** On a finding, an action or a risk: who it is given to, as a person is named on the row. */
+  owner?: string;
+  /** Who held it when the change was suggested; empty for nobody. Accepted only while that still stands. */
+  ownerWas?: string;
+}
+
+const sameOwner = (a: string | undefined, b: string | undefined): boolean => (a ?? '').trim().toLowerCase().replace(/\s+/g, ' ') === (b ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * Give a row to the person a change names, the way a person assigns it on
+ * the register (`assignOwner`). Refused where somebody else was given it
+ * since the change was suggested: accepting it then would undo their choice
+ * without anybody seeing it.
+ */
+function changeOwner(project: DdProject, change: RecordChange, actor: string): string {
+  const rows: Array<{ id: string; owner?: string }> = change.register === 'finding' ? project.findings : change.register === 'action' ? project.actions : project.risks;
+  const row = rows.find((held) => held.id === change.recordId);
+  if (!row) throw new Error(`That ${change.register} is no longer on the register.`);
+  const owner = (change.owner ?? '').trim();
+  if (!owner) throw new Error('That change names nobody to give it to.');
+  // Held by that person already, the same change made twice: nothing to do, and nothing to refuse.
+  if (sameOwner(row.owner, owner)) return row.id;
+  if (change.ownerWas !== undefined && !sameOwner(row.owner, change.ownerWas)) {
+    throw new Error(`Somebody else was given this ${change.register} since. Set this aside, and assign it again if it is still wanted.`);
+  }
+  return assignOwner(project, row.id, owner, actor).id;
 }
 
 /**

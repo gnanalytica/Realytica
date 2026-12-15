@@ -18,15 +18,19 @@
  * what their copy holds and no more.
  */
 import { checklistFunction, papersOwedOpen } from './chat-places';
-import { checklistLineTracked, checklistSheet, type ChecklistLine } from './checklist';
+import { checklistLineTracked, checklistSheet, foldFileName, foldPaperName, namesShareEnough, titleTellsApart, type ChecklistLine } from './checklist';
 import { cockpitPath, type ProjectCockpitPane } from './cockpit';
 import { DEPARTMENT_KEYS, DEPARTMENT_SHORT, workstreamDefinition, type DepartmentKey } from './departments';
 import { addressKey } from './field-registry';
 import { fieldsOwed } from './field-sheets';
+import { rowsForFile } from './file-match';
+import type { OwedRef } from './owed-line';
 import { checklistLinesReplied, repliesWaiting } from './outside-replies';
 import { requirementSheet, type RequirementItem } from './requirement-sheet';
 import type { CockpitPathExtra } from './sitting';
 import type { DdProject, ProjectRequest } from './types';
+
+export { answerOwedLine, owedRefOf, type OwedAnswer, type OwedRef } from './owed-line';
 
 export type PaperStanding = 'not_asked' | 'asked' | 'answered' | 'partial' | 'assumed' | 'in_hand';
 
@@ -476,4 +480,167 @@ export function papersHeldAt(lines: readonly PaperLine[]): PapersPlace | undefin
     held.set(key, { place, n: (held.get(key)?.n ?? 0) + 1 });
   }
   return [...held.values()].sort((a, b) => b.n - a.n || Number('firm' in a.place) - Number('firm' in b.place))[0]?.place;
+}
+
+/* ==================================================================== */
+/* A paper sent for a line                                               */
+/* ==================================================================== */
+
+/**
+ * The longest key a line is offered by. Field Companion keeps a key of at most this many characters and sends it back as
+ * the line a paper is for. A document the checks expect is keyed by its section and title, which can run past it: such a
+ * line is not offered, rather than one the paper could never be sent for.
+ */
+export const OWED_KEY_MOST = 400;
+
+/** A line a paper sent from outside can answer, with which record it rides on and whether it is still owed. */
+export type OwedPaperLine = PaperLine & { line: OwedRef['line']; open: boolean };
+
+/**
+ * The lines of the list that a paper can answer: a line of a list (`l:`), a
+ * request (`r:`), and a document the checks expect where it has a row to fill
+ * (`c:` with an evidence row). Never a field of a sheet (`f:`): that is a
+ * value, not a paper. Each says whether it is still owed: anything but in
+ * hand or to be assumed. The checks' documents nobody has asked for are
+ * among them, as not asked: a paper sent for one fills its row.
+ *
+ * Read off the project it is handed, so a person's own copy shows them their
+ * own lines and no more; `outside` reads it as somebody working from a grant
+ * is shown it (`papersOwed`). Requests are only on the list across the whole
+ * project, so this is never narrowed to one department.
+ */
+export function owedPaperLines(view: DdProject, opts: { now?: string; outside?: boolean } = {}): OwedPaperLine[] {
+  const owed = papersOwed(view, { ...(opts.now ? { now: opts.now } : {}), ...(opts.outside ? { outside: true } : {}) });
+  const out: OwedPaperLine[] = [];
+  for (const line of [...owed.parties.flatMap((party) => party.lines), ...owed.expected, ...owed.inHand, ...owed.assumed]) {
+    const kind = line.key.slice(0, 2);
+    if (kind !== 'l:' && kind !== 'r:' && kind !== 'c:') continue;
+    if (kind === 'c:' && !line.requirement?.evidenceId) continue;
+    if (line.key.length > OWED_KEY_MOST) continue;
+    out.push({ ...line, line: kind[0] as OwedRef['line'], open: line.standing !== 'in_hand' && line.standing !== 'assumed' });
+  }
+  return out;
+}
+
+/** The line a key names, ready to send a paper for; or why not. */
+export type OpenOwedLine =
+  | {
+      ok: true;
+      owed: OwedRef;
+      /** Its department, where the line has one: a list's line and a check's document do, a request does not. */
+      department?: DepartmentKey;
+      /** For a document the checks expect: the row a paper sent for it fills. */
+      expectedEvidenceId?: string;
+      standing: PaperStanding;
+    }
+  | { ok: false; refused: 'not_found' | 'not_a_paper' | 'already_in_hand' };
+
+/**
+ * The line a key names on a person's own copy of the project, while a paper
+ * can still be sent for it. A field of a sheet is not a paper; a line in hand
+ * or to be assumed is owed by nobody; a key on no line of their copy, or a
+ * check's document with no row to fill, names nothing.
+ */
+export function openOwedLine(view: DdProject, key: string, opts: { now?: string; outside?: boolean } = {}): OpenOwedLine {
+  if (key.startsWith('f:')) return { ok: false, refused: 'not_a_paper' };
+  const line = owedPaperLines(view, opts).find((held) => held.key === key);
+  if (!line) return { ok: false, refused: 'not_found' };
+  if (!line.open) return { ok: false, refused: 'already_in_hand' };
+  return {
+    ok: true,
+    owed: { key: line.key, title: line.title, line: line.line, ...(line.party ? { party: line.party } : {}) },
+    ...(line.department ? { department: line.department } : {}),
+    ...(line.line === 'c' ? { expectedEvidenceId: line.requirement!.evidenceId! } : {}),
+    standing: line.standing,
+  };
+}
+
+/** A line a paper may be for, as a person is offered it. */
+export interface PaperCandidate {
+  key: string;
+  title: string;
+  party?: string;
+  department?: DepartmentKey;
+  standing: Extract<PaperStanding, 'not_asked' | 'asked' | 'answered' | 'partial'>;
+  /** The day it is wanted by, as a date. */
+  due?: string;
+  /** The paper carries the line's own name, and only one line owed has it. */
+  sure: boolean;
+}
+
+/** How many lines are offered at most. */
+export const PAPER_MATCH_MOST = 5;
+
+/**
+ * The lines still owed that a paper may be for, from its names: the file's
+ * name and what the person called it. By name only, no model.
+ *
+ * Sure is a name that is the line's own title, where only one line owed has
+ * that title and the title has a word that tells papers apart. Otherwise a
+ * line is offered by the register's own filename matching (`rowsForFile`),
+ * and only where the names share words that mean something with the title
+ * (`namesShareEnough`): a word any paper carries, "report", offers nothing.
+ *
+ * Sure ones come first, then the lines of `department` where one is given,
+ * then the better match. `mayEdit` keeps the lines a person may send a paper
+ * for, by the line's department; a request has none, and is asked about as
+ * `undefined`. `more` counts the lines left out past `most`.
+ */
+export function owedPaperMatches(
+  project: DdProject,
+  names: readonly string[],
+  opts: { now?: string; outside?: boolean; department?: DepartmentKey; mayEdit?: (department: DepartmentKey | undefined) => boolean; most?: number } = {},
+): { candidates: PaperCandidate[]; more: number } {
+  const given = names.map((name) => name.trim()).filter(Boolean);
+  // A document two checks expect is one row, listed under each: it is offered once, by the first.
+  // Of its lines, the first the person may send a paper for stands for it, else the first: a row two departments' checks
+  // expect is offered through the one the person works in, whichever check listed it first.
+  const mayEdit = opts.mayEdit ?? (() => true);
+  const rowOf = (line: OwedPaperLine): string => (line.line === 'c' ? `e:${line.requirement!.evidenceId}` : line.key);
+  const byRow = new Map<string, OwedPaperLine>();
+  for (const line of owedPaperLines(project, { now: opts.now, outside: opts.outside })) {
+    if (!line.open) continue;
+    const held = byRow.get(rowOf(line));
+    if (!held || (!mayEdit(held.department) && mayEdit(line.department))) byRow.set(rowOf(line), line);
+  }
+  const open = [...byRow.values()];
+  if (!given.length || !open.length) return { candidates: [], more: 0 };
+
+  const folded = new Set(given.flatMap((name) => [foldPaperName(name), foldFileName(name)]).filter(Boolean));
+  const sameName = new Map<string, number>();
+  for (const line of open) sameName.set(foldPaperName(line.title), (sameName.get(foldPaperName(line.title)) ?? 0) + 1);
+  const sure = new Set(open.filter((line) => titleTellsApart(line.title) && folded.has(foldPaperName(line.title)) && sameName.get(foldPaperName(line.title)) === 1).map((line) => line.key));
+
+  const rows = open.map((line) => ({ id: line.key, title: line.title, status: 'expected' as const }));
+  const score = new Map<string, number>();
+  for (const name of given) {
+    for (const hit of rowsForFile(rows, name)) {
+      const line = open.find((held) => held.key === hit.id)!;
+      if (!namesShareEnough(line.title, given)) continue;
+      score.set(hit.id, Math.max(score.get(hit.id) ?? 0, hit.score));
+    }
+  }
+
+  const offered = open
+    .filter((line) => (sure.has(line.key) || score.has(line.key)) && mayEdit(line.department))
+    .sort(
+      (a, b) =>
+        Number(sure.has(b.key)) - Number(sure.has(a.key)) ||
+        Number(Boolean(opts.department) && b.department === opts.department) - Number(Boolean(opts.department) && a.department === opts.department) ||
+        (score.get(b.key) ?? 1) - (score.get(a.key) ?? 1) ||
+        a.title.localeCompare(b.title),
+    );
+  const most = opts.most ?? PAPER_MATCH_MOST;
+  const candidates = offered.slice(0, most).map(
+    (line): PaperCandidate => ({
+      key: line.key,
+      title: line.title,
+      ...(line.party ? { party: line.party } : {}),
+      ...(line.department ? { department: line.department } : {}),
+      standing: line.standing as PaperCandidate['standing'],
+      ...(line.dueAt ? { due: line.dueAt.slice(0, 10) } : {}),
+      sure: sure.has(line.key),
+    }),
+  );
+  return { candidates, more: offered.length - candidates.length };
 }

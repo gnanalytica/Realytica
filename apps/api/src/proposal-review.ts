@@ -49,6 +49,21 @@ export const PROPOSAL_IDENTITY: ReadonlySet<string> = new Set([
   'sizeBytes',
   'storageKey',
   'subject',
+  // A paper sent from Field Companion: the department it waits in, the line owed it answers, and where the file came from
+  // (`via`, `fcMediaId`, `sha256`). Decided when it was sent. Taken from a request, they would answer another line, in
+  // any department, or write a provenance the file never had.
+  'department',
+  'owed',
+  'via',
+  'fcMediaId',
+  'sha256',
+  // A change to a row: which row, on which register, and who held it when it was suggested (`ownerWas`, the guard that
+  // somebody else was not given it since), with who it names and where it came from. Whom to give it to stays the person's.
+  'recordId',
+  'register',
+  'ownerWas',
+  'ownerRef',
+  'origin',
   // Where a card that files a document under a function would put it. The card was raised and titled for one place, and whoever
   // accepts it accepts that. Sent with an accept, another place would be a move nobody was shown.
   'workstream',

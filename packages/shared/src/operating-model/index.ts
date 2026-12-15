@@ -27,6 +27,7 @@ export * from './project-screen';
 export * from './seed';
 export * from './project-graph';
 export * from './project-search';
+export * from './fc-assign';
 export * from './file-match';
 export * from './tenancy';
 export * from './phone';

@@ -17,7 +17,10 @@
 
 import { createHash } from 'node:crypto';
 import {
+  DEPARTMENT_KEYS,
+  DEPARTMENT_SHORT,
   DecisionRefused,
+  FC_ASSIGN_DEPARTMENT,
   FieldRefused,
   acceptWaiting,
   decideField,
@@ -29,6 +32,7 @@ import {
   formatFieldValue,
   functionLabel,
   optionSetById,
+  owedRefOf,
   personSaid,
   roleCanEdit,
   setAsideWaiting,
@@ -65,6 +69,8 @@ export interface FcSuggestion {
 
 /** The registers a row card goes on, and where Field Companion is told it waits. */
 const ROW_CARDS: Record<string, string> = { add_finding: 'Findings', add_risk: 'Risks', add_action: 'Actions' };
+/** The same registers, by the name a change to one of their rows carries. */
+const ROW_REGISTERS: Record<string, string> = { finding: 'Findings', risk: 'Risks', action: 'Actions' };
 
 function sourceOf(project: DdProject, origin: FieldOrigin | undefined): FcSource | undefined {
   if (!origin) return undefined;
@@ -151,12 +157,39 @@ function cardSuggestion(project: DdProject, card: ChatProposal): FcSuggestion | 
     if (!said) return undefined;
     return { ...common, place: 'Construction › Progress', label: clip(card.title, 300), value: `${String(card.payload.percent)}%`, source: said, department: 'construction' };
   }
+  if (card.kind === 'patch_record' && typeof card.payload?.owner === 'string' && ROW_REGISTERS[String(card.payload.register)]) {
+    // A row given to a person from Field Companion's board: Construction decides it, as it does the rows sent on WhatsApp.
+    const source = said ?? { kind: 'said' as const, title: clip(card.rationale || `Suggested by ${common.by}`, 300) };
+    return { ...common, place: ROW_REGISTERS[String(card.payload.register)]!, label: clip(card.title, 300), value: clip(`Give to ${card.payload.owner}`, 300), source, department: FC_ASSIGN_DEPARTMENT };
+  }
+  if (card.kind === 'file_evidence') return paperSuggestion(card, common, said);
   const register = ROW_CARDS[card.kind];
   if (register) {
     const source = said ?? { kind: 'said' as const, title: `Suggested by ${common.by}` };
     return { ...common, place: register, label: clip(String(card.payload.title ?? card.title), 300), value: clip(String(card.payload.description ?? card.payload.cause ?? card.title), 300), source, department: 'construction' };
   }
   return undefined;
+}
+
+/**
+ * A paper sent from Field Companion, waiting to be filed: only a card that
+ * names its department, which is how one sent on WhatsApp is told from a
+ * paper dropped on the web and not read yet (that one stays on the web).
+ */
+function paperSuggestion(card: ChatProposal, common: Omit<FcSuggestion, 'place' | 'label' | 'value' | 'source' | 'department'>, said: FcSource | undefined): FcSuggestion | undefined {
+  const department = card.payload?.department;
+  if (typeof department !== 'string' || !(DEPARTMENT_KEYS as readonly string[]).includes(department)) return undefined;
+  const dept = department as DepartmentKey;
+  const owed = owedRefOf(card.payload.owed);
+  const fileName = String(card.payload.fileName ?? '');
+  return {
+    ...common,
+    place: `${DEPARTMENT_SHORT[dept]} › Papers`,
+    label: clip(String(card.payload.title ?? fileName ?? card.title), 300),
+    value: owed ? clip(`Answers “${owed.title}”${owed.party ? ` (${owed.party})` : ''}`, 300) : 'File on the register',
+    source: said ?? { kind: 'said', title: clip(`Sent on WhatsApp by ${common.by}`, 300), quote: clip(fileName, 300) },
+    department: dept,
+  };
 }
 
 /** The suggestions this person may accept: those of the departments they lead or sign in. */
