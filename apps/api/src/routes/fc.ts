@@ -20,7 +20,7 @@
 import { randomUUID } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { DEPARTMENT_KEYS, type Principal } from '@realytica/shared';
+import { DEPARTMENT_KEYS, WORKSPACE_ROLES, type Principal, type WorkspaceRole } from '@realytica/shared';
 import { withPrincipal } from '../auth/current';
 import { ensureFirmFields } from '../firm-fields';
 import { CredentialKeyMissing, CredentialUnreadable, open } from '../flows/secret-box';
@@ -35,6 +35,7 @@ import { FC_HEADER, verifyFc } from '../fc/sign';
 import { endLink, pushSync } from '../fc/sync';
 import { queueFiledWaiting } from '../fc/waiting';
 import { finishAfterReply } from '../runs/background';
+import { inviteMember } from './members';
 import { storageAdapter } from '../storage';
 import { StoreConflict, store } from '../store';
 
@@ -581,6 +582,74 @@ fcRouter.post(
       if (claim) await releaseAct(key, claim);
       working.delete(key);
       done();
+    }
+  }),
+);
+
+/* ==================================================================== */
+/* invite_member                                                         */
+/* ==================================================================== */
+
+const inviteBody = z
+  .object({
+    requestId: z.string().min(1).max(120),
+    email: z.string().trim().email('Send the address as name@domain.'),
+    role: z.enum(WORKSPACE_ROLES as [WorkspaceRole, ...WorkspaceRole[]]),
+    name: z.string().trim().max(120).optional(),
+    inviteePhone: PHONE.optional(),
+  })
+  .passthrough();
+
+/**
+ * Put somebody in the firm from WhatsApp, as the person asking: with their
+ * own standing in it, by the web's own rules (`inviteMember`), so nothing may
+ * be done here that the same person could not do signed in. A grant's person
+ * is never a member's admin. The same address with the same role again is
+ * answered as done, so Field Companion may send a Confirm twice.
+ */
+fcRouter.post(
+  '/invite_member',
+  asPerson(asked.passthrough(), async (req, res, called) => {
+    const parsed = inviteBody.safeParse(bodyOf(req));
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      res.status(400).json({ error: 'bad_request', message: issue ? `${issue.path.join('.') || 'body'}: ${issue.message}` : 'The body is not an invite.' });
+      return;
+    }
+    const body = parsed.data;
+    const { person } = called;
+    if (person.ref.startsWith('g:')) {
+      res.status(403).json({ error: 'not_allowed', message: 'Only an owner or a manager of the firm can invite somebody to it.' });
+      return;
+    }
+    const invited = await inviteMember(
+      person.tenantId,
+      { email: person.email, role: person.firmRole },
+      { email: body.email, role: body.role, ...(body.inviteePhone ? { phone: body.inviteePhone } : {}), ...(body.name ? { name: body.name } : {}) },
+    );
+    if (invited.ok) {
+      const { membership } = invited;
+      console.log(`[audit] ${membership.email} invited to ${person.tenantId} as ${membership.role} by ${person.email} from Field Companion (request ${body.requestId})`);
+      res.status(201).json({ outcome: 'invited', email: membership.email, role: membership.role, signedIn: false });
+      return;
+    }
+    switch (invited.reason) {
+      case 'already_in': {
+        const { existing } = invited;
+        if (existing.role === body.role) res.json({ outcome: 'already_in', email: existing.email, role: existing.role, signedIn: Boolean(existing.subject) });
+        else res.status(409).json({ error: 'already_member', role: existing.role });
+        return;
+      }
+      case 'not_admin':
+      case 'owner_only':
+        res.status(403).json({ error: 'not_allowed', message: invited.error });
+        return;
+      case 'phone_unreadable':
+        res.status(400).json({ error: 'bad_request', message: invited.error });
+        return;
+      case 'phone_taken':
+        res.status(409).json({ error: 'phone_taken', message: invited.error });
+        return;
     }
   }),
 );

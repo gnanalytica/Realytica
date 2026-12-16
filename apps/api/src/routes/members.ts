@@ -13,7 +13,7 @@ import {
   type Membership,
   type WorkspaceRole,
 } from '@realytica/shared';
-import { store } from '../store';
+import { StoreConflict, store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
 import { isNamedOperator, isOperator } from '../auth/operator';
 import { membershipIdFor } from '../auth/membership-id';
@@ -124,6 +124,76 @@ membersRouter.get('/', needs('read'), (req, res) => {
   });
 });
 
+/** Who invites: their address, written as `invitedBy`, and their role in the firm. */
+export interface Inviter {
+  email: string;
+  role: WorkspaceRole;
+}
+
+export interface InviteInput {
+  email: string;
+  role: WorkspaceRole;
+  /** As typed; read by `phoneFor`. Empty or absent is no phone. */
+  phone?: string;
+  name?: string;
+}
+
+export type InviteResult =
+  | { ok: true; membership: Membership }
+  | { ok: false; reason: 'not_admin' | 'owner_only'; status: 403; error: string }
+  | { ok: false; reason: 'already_in'; status: 409; error: string; existing: Membership }
+  | { ok: false; reason: 'phone_unreadable'; status: 400; error: string }
+  | { ok: false; reason: 'phone_taken'; status: 409; error: string };
+
+export const NOT_ADMIN = 'Only an owner or a manager can invite somebody to this workspace.';
+export const OWNER_ONLY = 'Only an owner can invite another owner.';
+export const ALREADY_IN = 'That address is already in this workspace.';
+
+/**
+ * Put somebody in a workspace, as the inviter: the web's invite and Field
+ * Companion's alike, so the two can never keep different rules. Saved, and a
+ * phone written on them told, before it answers.
+ */
+export async function inviteMember(tenantId: string, inviter: Inviter, input: InviteInput): Promise<InviteResult> {
+  if (!can(inviter.role, 'admin')) return { ok: false, reason: 'not_admin', status: 403, error: NOT_ADMIN };
+  // Only an owner may mint another owner. An admin promoting somebody past
+  // themselves is a privilege escalation with extra steps.
+  if (input.role === 'owner' && inviter.role !== 'owner') return { ok: false, reason: 'owner_only', status: 403, error: OWNER_ONLY };
+  const email = input.email.trim();
+  const existing = rows(tenantId).find((m) => sameEmail(m.email, email));
+  if (existing) return { ok: false, reason: 'already_in', status: 409, error: ALREADY_IN, existing };
+  const phone = phoneFor(tenantId, email, input.phone ?? null);
+  if (!phone.ok) {
+    return phone.status === 400 ? { ok: false, reason: 'phone_unreadable', status: 400, error: phone.error } : { ok: false, reason: 'phone_taken', status: 409, error: phone.error };
+  }
+  const name = input.name?.trim();
+
+  const membership: Membership = {
+    id: membershipIdFor(tenantId, email),
+    tenantId,
+    email,
+    ...(name ? { name } : {}),
+    ...(phone.phone ? { phone: phone.phone } : {}),
+    role: input.role,
+    invitedBy: inviter.email,
+    createdAt: new Date().toISOString(),
+  };
+  if (!store.data.memberships) store.data.memberships = [];
+  store.data.memberships.push(membership);
+  try {
+    await store.save();
+  } catch (err) {
+    // Refused on the workspace document: the row was not written, and is not left here for a retry to find as done.
+    if (err instanceof StoreConflict && err.unwritten?.workspace === true) store.data.memberships = (store.data.memberships ?? []).filter((m) => m !== membership);
+    throw err;
+  }
+  // No invite is mailed: the invite is a row that the address can claim on its
+  // next sign-in. Telling somebody they can sign in is a thing this product
+  // does not need to own. A phone written on them is told, as any change to it is.
+  if (membership.phone) notePhoneChange({ tenantId, email: membership.email, after: membership.phone }, inviter.email);
+  return { ok: true, membership };
+}
+
 membersRouter.post('/', needs('admin'), async (req, res) => {
   const me = principalOf(req);
   const parsed = inviteSchema.safeParse(req.body);
@@ -131,38 +201,12 @@ membersRouter.post('/', needs('admin'), async (req, res) => {
     res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() });
     return;
   }
-  // Only an owner may mint another owner. An admin promoting somebody past
-  // themselves is a privilege escalation with extra steps.
-  if (parsed.data.role === 'owner' && me.role !== 'owner') {
-    res.status(403).json({ error: 'Only an owner can invite another owner.' });
+  const invited = await inviteMember(me.tenantId, { email: me.email, role: me.role }, parsed.data);
+  if (!invited.ok) {
+    res.status(invited.status).json({ error: invited.error });
     return;
   }
-  if (rows(me.tenantId).some((m) => sameEmail(m.email, parsed.data.email))) {
-    res.status(409).json({ error: 'That address is already in this workspace.' });
-    return;
-  }
-  const phone = phoneFor(me.tenantId, parsed.data.email, parsed.data.phone ?? null);
-  if (!phone.ok) {
-    res.status(phone.status).json({ error: phone.error });
-    return;
-  }
-
-  const membership: Membership = {
-    id: membershipIdFor(me.tenantId, parsed.data.email),
-    tenantId: me.tenantId,
-    email: parsed.data.email.trim(),
-    ...(phone.phone ? { phone: phone.phone } : {}),
-    role: parsed.data.role,
-    invitedBy: me.email,
-    createdAt: new Date().toISOString(),
-  };
-  if (!store.data.memberships) store.data.memberships = [];
-  store.data.memberships.push(membership);
-  await store.save();
-  // No invite is mailed: the invite is a row that the address can claim on its
-  // next sign-in. Telling somebody they can sign in is a thing this product
-  // does not need to own. A phone written on them is told, as any change to it is.
-  if (membership.phone) notePhoneChange({ tenantId: me.tenantId, email: membership.email, after: membership.phone }, me.email);
+  const { membership } = invited;
   res.status(201).json({ email: membership.email, ...(membership.phone ? { phone: membership.phone } : {}), role: membership.role, signedIn: false });
 });
 
