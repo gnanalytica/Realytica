@@ -185,6 +185,7 @@ The test vector: secret `0123456789abcdef0123456789abcdef0123456789abcdef0123456
 | `suggestions` | `projectId` | `{ items: [{ id, place, label, value, source: { kind: paper \| said \| public, title, page?, quote? }, by, at }] }`: what waits that this person may accept |
 | `ask` | `projectId, question` | `{ ruled: true, answer: { lines, sources } }` when a rule answers, else `{ ruled: false }` |
 | `act` | `requestId, op, projectId, …` | below |
+| `invite_member` | `requestId, email, role: owner \| manager \| staff \| viewer \| collaborator, name?, inviteePhone?` (`+E164`, written on the new membership) | `201 { outcome: "invited", email, role, signedIn: false }`; the same address with the same role already in is `200 { outcome: "already_in", email, role, signedIn }`, so a retry is safe (nothing is changed on them); with another role `409 { error: "already_member", role }`. As the person asking, by the web invite's own rules: only an owner or manager of the firm (never a grant's person), and only an owner invites an owner, else `403 { error: "not_allowed", message }`. A phone that cannot be read is `400 { error: "bad_request", message }`, one held by somebody else `409 { error: "phone_taken", message }`. No mail is sent: the invite is claimed on Google sign-in |
 | `resync` | `{}` | `202`: the snapshot is sent again |
 | `unlink` | exactly `{}` | `200 {}`: the link ends here |
 

@@ -13,7 +13,7 @@ import {
   type Membership,
   type WorkspaceRole,
 } from '@realytica/shared';
-import { store } from '../store';
+import { StoreConflict, store } from '../store';
 import { needs, principalOf } from '../auth/middleware';
 import { isNamedOperator, isOperator } from '../auth/operator';
 import { membershipIdFor } from '../auth/membership-id';
@@ -180,7 +180,13 @@ export async function inviteMember(tenantId: string, inviter: Inviter, input: In
   };
   if (!store.data.memberships) store.data.memberships = [];
   store.data.memberships.push(membership);
-  await store.save();
+  try {
+    await store.save();
+  } catch (err) {
+    // Refused on the workspace document: the row was not written, and is not left here for a retry to find as done.
+    if (err instanceof StoreConflict && err.unwritten?.workspace === true) store.data.memberships = (store.data.memberships ?? []).filter((m) => m !== membership);
+    throw err;
+  }
   // No invite is mailed: the invite is a row that the address can claim on its
   // next sign-in. Telling somebody they can sign in is a thing this product
   // does not need to own. A phone written on them is told, as any change to it is.

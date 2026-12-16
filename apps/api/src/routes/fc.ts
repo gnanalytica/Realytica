@@ -596,7 +596,7 @@ const inviteBody = z
     email: z.string().trim().email('Send the address as name@domain.'),
     role: z.enum(WORKSPACE_ROLES as [WorkspaceRole, ...WorkspaceRole[]]),
     name: z.string().trim().max(120).optional(),
-    inviteePhone: z.string().trim().max(40).optional(),
+    inviteePhone: PHONE.optional(),
   })
   .passthrough();
 
